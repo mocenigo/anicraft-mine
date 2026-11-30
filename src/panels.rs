@@ -531,7 +531,7 @@ fn drags_window(ui: &mut egui::Ui) {
     }
     // Its text counts as empty bar: a drag on it moves the window instead of selecting it.
     ui.style_mut().interaction.selectable_labels = false;
-    let drag = ui.interact(ui.max_rect(), ui.scope_id().with("window_drag"), Sense::drag());
+    let drag = ui.interact(ui.max_rect(), ui.scope_id().with("window_drag"), Sense::DRAG);
     // A surface, not a button, for screen readers.
     drag.widget_info(|| egui::WidgetInfo::labeled(Role::Window, true, tr!("Status bar")));
     if drag.drag_started() {
