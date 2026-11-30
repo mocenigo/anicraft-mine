@@ -470,6 +470,7 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
 }
 
 pub fn status_bar(app: &mut App, ui: &mut egui::Ui) {
+    drags_window(ui);
     ui.horizontal_centered(|ui| {
         let now = ui.input(|i| i.time);
         // Readouts from the right first; the message takes the rest and is cut short (whole on
@@ -520,6 +521,22 @@ pub fn status_bar(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
+}
+
+/// macOS: a press-and-drag on the bar where no control is moves the window, as the title bar
+/// does. Registered before the bar's widgets, so they keep their own presses.
+fn drags_window(ui: &mut egui::Ui) {
+    if crate::platform::OS != crate::platform::Os::Mac {
+        return;
+    }
+    // Its text counts as empty bar: a drag on it moves the window instead of selecting it.
+    ui.style_mut().interaction.selectable_labels = false;
+    let drag = ui.interact(ui.max_rect(), ui.scope_id().with("window_drag"), Sense::drag());
+    // A surface, not a button, for screen readers.
+    drag.widget_info(|| egui::WidgetInfo::labeled(Role::Window, true, tr!("Status bar")));
+    if drag.drag_started() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
 }
 
 /// Who draws the stage, when this build can draw it on the GPU (ADR 0019): "GPU", or "CPU"
@@ -4285,5 +4302,34 @@ mod tests {
         app.run("paint.set_fill", json!({"type": "linear", "stops": [{"offset": 0, "color": "#ff0000"}, {"offset": 1, "color": "#0000ff"}]})).expect("gradient fill");
         let nodes = settle(&ctx, &mut app);
         assert!(slider_node(&nodes).is_none(), "no Fill alpha slider for a gradient fill");
+    }
+
+    /// macOS: a drag on the status bar, on its text or between it, moves the window; one that
+    /// starts above the bar does not. Other systems keep the bar still.
+    #[test]
+    fn dragging_the_status_bar_moves_the_window_on_macos() {
+        use egui::{Event, Modifiers, PointerButton, Pos2};
+        let (w, h) = (1600.0, 940.0);
+        let drags = |from: Pos2| {
+            let ctx = egui::Context::default();
+            let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+            let mut started = false;
+            let press = |pressed| Event::PointerButton { pos: from, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let moved = |by: f32| Event::PointerMoved(from + egui::vec2(by, -by));
+            let steps = [vec![], vec![moved(0.0)], vec![press(true)], vec![moved(20.0)], vec![moved(40.0)]];
+            for events in steps {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w, h))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+                out.textures_delta.clear();
+                started |= out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::StartDrag));
+            }
+            started
+        };
+        let mac = crate::platform::OS == crate::platform::Os::Mac;
+        // The bar is the window's bottom strip: its middle, and its message at the left.
+        assert_eq!(drags(pos2(w / 2.0, h - 10.0)), mac);
+        assert_eq!(drags(pos2(20.0, h - 10.0)), mac);
+        // Above the bar the stage and panels keep their drags.
+        assert!(!drags(pos2(w / 2.0, h / 2.0)));
     }
 }
