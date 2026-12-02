@@ -18,6 +18,8 @@ mod cmds_draw;
 pub mod cmds_filter;
 pub mod cmds_ease;
 pub mod cmds_envelope;
+pub mod cmds_primitive;
+pub mod cmds_wand;
 pub mod cmds_drop;
 pub mod cmds_erase;
 mod cmds_file;
@@ -31,7 +33,9 @@ mod pivot_tests;
 pub mod cmds_motion;
 mod cmds_retime;
 mod cmds_hints;
+mod cmds_effects;
 mod cmds_layer;
+pub mod cmds_symbol_frames;
 pub mod cmds_library;
 pub mod cmds_macro;
 pub mod cmds_paint;
@@ -48,7 +52,9 @@ mod cmds_recovery;
 mod cmds_script;
 pub mod cmds_plugin;
 mod cmds_scene;
+pub mod cmds_frame_ops;
 pub mod cmds_sound;
+pub mod cmds_symbol_layers;
 pub mod cmds_audio_keys;
 pub mod cmds_data;
 pub mod data_import;
@@ -158,6 +164,8 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_file::specs());
     v.extend(plugin_export::specs());
     v.extend(cmds_envelope::specs());
+    v.extend(cmds_primitive::specs());
+    v.extend(cmds_wand::specs());
     v.extend(publish::specs());
     v.extend(cmds_recent::specs());
     v.extend(cmds_desktop::specs());
@@ -165,6 +173,7 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_recovery::specs());
     v.extend(cmds_timeline::specs());
     v.extend(cmds_layer::specs());
+    v.extend(cmds_effects::specs());
     v.extend(cmds_camera::specs());
     v.extend(parenting::specs());
     v.extend(cmds_bone::specs());
@@ -181,6 +190,7 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_view::specs());
     v.extend(cmds_group::specs());
     v.extend(cmds_library::specs());
+    v.extend(cmds_symbol_frames::specs());
     v.extend(merge::specs());
     v.extend(cmds_modify::specs());
     v.extend(cmds_path::specs());
@@ -202,6 +212,8 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_shape::specs());
     v.extend(cmds_plugin::specs());
     v.extend(cmds_sound::specs());
+    v.extend(cmds_frame_ops::specs());
+    v.extend(cmds_symbol_layers::specs());
     v.extend(cmds_audio_keys::specs());
     v.extend(cmds_video::specs());
     v.extend(cmds_actions::specs());
@@ -246,7 +258,7 @@ pub use cmds_layer::LAYER_COLORS;
 /// The command namespaces that change a timeline's layers and frames, refused while a group is
 /// open for editing (ADR 0073): a group is one layer and one frame. A name ending in `.` is a
 /// namespace, any other one command.
-const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "sound.place", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
+const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
 
 /// Last addressable frame (0-based); about 70 minutes at 24 fps.
 pub const MAX_FRAME: u32 = anicraft_doc::MAX_FRAME;
@@ -966,7 +978,7 @@ impl Session {
         }
         let Some(p) = self.live_cut() else { return };
         let held = self.selection.ids().any(|s| p.inside.contains(&s));
-        let fresh_marquee = matches!(id, "raw.select_rect" | "raw.select_area") && params.get("add").and_then(Value::as_bool) != Some(true);
+        let fresh_marquee = matches!(id, "raw.select_rect" | "raw.select_area" | "raw.select_wand") && params.get("add").and_then(Value::as_bool) != Some(true);
         if !held || fresh_marquee || id.starts_with("file.") || id == "edit.undo" || id == "edit.redo" {
             self.heal_cut();
         }
@@ -1347,7 +1359,7 @@ impl Session {
             .map(|l| {
                 json!({
                     "id": l.id.0, "name": l.name, "visible": l.visible, "locked": l.locked, "volume": l.volume, "muted": l.muted,
-                    "keyframes": l.keyframes.iter().map(|k| json!({"start": k.start, "duration": k.duration, "elements": k.elements.len(), "tween": k.tween.as_ref().map(|t| t.easing.label()), "motion": k.motion.as_ref().map(|m| m.tracks.iter().map(|t| t.property.key()).collect::<Vec<_>>()), "keep_area": k.motion.as_ref().map_or(k.tween.as_ref().is_some_and(|t| t.keep_area), |m| m.keep_area), "sound": k.sound.as_ref().map(|f| json!({"sound": f.sound.0, "sync": f.sync.key(), "repeat": f.repeat, "loop": f.looping, "effect": f.effect.key()})), "script": k.script.as_ref().map(anicraft_doc::FrameScript::describe)})).collect::<Vec<_>>()
+                    "keyframes": l.keyframes.iter().map(|k| json!({"start": k.start, "duration": k.duration, "elements": k.elements.len(), "tween": k.tween.as_ref().map(|t| t.easing.label()), "motion": k.motion.as_ref().map(|m| m.tracks.iter().map(|t| t.property.key()).collect::<Vec<_>>()), "keep_area": k.motion.as_ref().map_or(k.tween.as_ref().is_some_and(|t| t.keep_area), |m| m.keep_area), "sound": k.sound.as_ref().map(|f| json!({"sound": f.sound.0, "sync": f.sync.key(), "repeat": f.repeat, "loop": f.looping, "effect": f.effect.key(), "in_frames": f.in_frames, "out_frames": f.out_frames, "offset_frames": f.offset_frames})), "script": k.script.as_ref().map(anicraft_doc::FrameScript::describe)})).collect::<Vec<_>>()
                 })
             })
             .collect();
@@ -1480,6 +1492,8 @@ mod plugin_kinds_tests;
 #[cfg(test)]
 mod tests_sound;
 #[cfg(test)]
+mod frame_ops_tests;
+#[cfg(test)]
 mod tests_audio_keys;
 #[cfg(test)]
 mod video_tests;
@@ -1563,5 +1577,7 @@ mod group_tests;
 mod swatch_tests;
 #[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod shape_select_tests;
 #[cfg(test)]
 mod render_budget_tests;
