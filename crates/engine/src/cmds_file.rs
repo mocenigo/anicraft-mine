@@ -14,7 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
     let mut v = vec![
         CommandSpec { id: "file.new", label: "New", menu: "File", shortcut: Some("Ctrl+N"), params: "{width?, height?, fps?}", mutates: false, run: new_doc },
         CommandSpec { id: "file.new_sample", label: "New from Sample", menu: "File", shortcut: None, params: "{which?: demo (default) | interactive (a menu with a Play button, for Test Movie) | arm (three parented layers, ADR 0113)}", mutates: false, run: new_sample },
-        CommandSpec { id: "file.open", label: "Open…", menu: "File", shortcut: Some("Ctrl+O"), params: "{path, unsaved? (opens it as unsaved work: a restored copy), untitled? (with no file name, so Save asks for one)}", mutates: false, run: open },
+        CommandSpec { id: "file.open", label: "Open…", menu: "File", shortcut: Some("Ctrl+O"), params: "{path (.anicraft; an Animate .fla, .xfl or XFL folder; a Lottie .json or dotLottie .lottie animation, opened as a new unsaved document → {report, left_out, layers, motion_tweens}), unsaved? (opens it as unsaved work: a restored copy), untitled? (with no file name, so Save asks for one)}", mutates: false, run: open },
         CommandSpec { id: "file.save", label: "Save", menu: "File", shortcut: Some("Ctrl+S"), params: "{path?, confirm?}", mutates: false, run: save },
         CommandSpec {
             id: "file.save_as",
@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Import to Stage…",
             menu: "File/Import",
             shortcut: Some("Ctrl+R"),
-            params: "{path (.svg, .png, .jpg; or a .wav, .ogg or .mp3 sound: onto a new layer at the playhead), x?, y? (top-left on the stage; default: centred), cx?, cy? (centred on that point instead), layer? (new (default) | active: a one-layer drawing goes into the active layer's keyframe at the playhead), match_stage?: false (SVG only: set the stage to the SVG size rounded up to whole pixels, and place it at the origin unless coordinates are given)}",
+            params: "{path (.svg, .png, .jpg, .bmp, .webp, .gif, .psd; or a .wav, .ogg or .mp3 sound: onto a new layer at the playhead), x?, y? (top-left on the stage; default: centred), cx?, cy? (centred on that point instead), layer? (new (default) | active: a one-layer drawing goes into the active layer's keyframe at the playhead), match_stage?: false (SVG only: set the stage to the SVG size rounded up to whole pixels, and place it at the origin unless coordinates are given)}",
             mutates: true,
             run: import_to_stage,
         },
@@ -296,6 +296,9 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
         info["merged_keyframes"] = json!(merged);
         return Ok(info);
     }
+    if is_lottie(&path) {
+        return open_lottie(s, &path);
+    }
     let doc = format::load(&path)?;
     s.replace_document(doc, (!untitled).then(|| path.clone()));
     if unsaved {
@@ -304,6 +307,38 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
         s.recent.add(&path);
     }
     Ok(s.info())
+}
+
+/// Whether `path` names a Lottie animation: a `.lottie` (dotLottie) archive, or a `.json` file
+/// that holds one (ADR 0146).
+pub(crate) fn is_lottie(path: &std::path::Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("lottie") => true,
+        Some("json") => crate::vfs::read_bounded(path, 1 << 20)
+            .is_ok_and(|head| head.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') && head.windows(8).any(|w| w == b"\"layers\"")),
+        _ => false,
+    }
+}
+
+/// Opens a Lottie or dotLottie animation as a new, unsaved document, as an Animate file is
+/// opened: Save asks for a `.anicraft` name and never writes over the animation (ADR 0146).
+fn open_lottie(s: &mut Session, path: &std::path::Path) -> Result<Value> {
+    let max = anicraft_lottie::MAX_DOTLOTTIE_BYTES;
+    if crate::vfs::len(path)? > max {
+        return Err(EngineError::Format(format!("{} is too large to open", path.display())));
+    }
+    let data = crate::vfs::read_bounded(path, max)?;
+    let (doc, report) = anicraft_lottie::import(&data).map_err(|e| EngineError::Format(format!("{}: {e}", path.display())))?;
+    s.replace_document(doc, None);
+    s.imported = Some(Import::of(path));
+    s.recent.add(path);
+    let mut info = s.info();
+    info["report"] = json!(report.summary());
+    info["left_out"] = json!(report.notes);
+    info["layers"] = json!(report.layers);
+    info["motion_tweens"] = json!(report.tweens);
+    Ok(info)
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
@@ -360,6 +395,12 @@ fn export_png(s: &mut Session, p: &Value) -> Result<Value> {
 /// Largest file Import to Stage reads.
 pub(crate) const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Whether `path` names a raster image file AniCraft imports as a bitmap.
+pub(crate) fn is_image(path: &std::path::Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif"))
+}
+
 /// Import to Stage: the drawing's shapes and text become editable elements on a new layer
 /// named after the file, in a keyframe at the playhead, selected, as one undo step. A drawing
 /// with clip paths or masks becomes a folder named after the file, with mask layers over the
@@ -374,38 +415,63 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::cmds_sound::is_sound(&path) {
         return crate::cmds_sound::import_to_stage(s, &path);
     }
-    if !matches!(ext.as_deref(), Some("svg" | "png" | "jpg" | "jpeg")) {
-        return Err(EngineError::Param("Import to Stage reads SVG drawings, PNG or JPEG images, and WAV, Ogg Vorbis or MP3 sounds".into()));
+    if !matches!(ext.as_deref(), Some("svg" | "psd")) && !is_image(&path) {
+        return Err(EngineError::Param("Import to Stage reads SVG drawings, PNG, JPEG, BMP, WebP, GIF or PSD images, and WAV, Ogg Vorbis or MP3 sounds".into()));
     }
     let size = crate::vfs::len(&path)?;
     if size > MAX_IMPORT_BYTES {
         return Err(EngineError::Format(format!("{} is too large to import", path.display())));
     }
     let bytes = crate::vfs::read(&path)?;
-    let (drawing, bitmap) = if ext.as_deref() == Some("svg") {
-        (anicraft_svg::import(&bytes).map_err(|e| EngineError::Format(format!("{}: {e}", path.display())))?, None)
+    struct StageLayer {
+        name: Option<String>,
+        visible: bool,
+        mask: Option<anicraft_svg::ImportedMask>,
+        elements: Vec<anicraft_svg::ImportedElement>,
+    }
+    let (width, height, mut layers, bitmap, report_summary, skipped, missing_fonts) = if ext.as_deref() == Some("svg") {
+        let drawing = anicraft_svg::import(&bytes).map_err(|e| EngineError::Format(format!("{}: {e}", path.display())))?;
+        if drawing.is_empty() {
+            return Err(EngineError::State(format!("{} has no shapes AniCraft can import yet. {}", path.display(), drawing.report.summary())));
+        }
+        let summary = drawing.report.summary();
+        let (w, h, rpt) = (drawing.width, drawing.height, drawing.report);
+        let mapped: Vec<StageLayer> = drawing.layers.into_iter().map(|l| StageLayer { name: None, visible: true, mask: l.mask, elements: l.elements }).collect();
+        (w, h, mapped, None, summary, rpt.skipped, rpt.missing_fonts)
+    } else if ext.as_deref() == Some("psd") {
+        let psd = crate::psd::import(s, &path, &bytes)?;
+        let summary = psd.report_summary();
+        let mapped: Vec<StageLayer> = psd.layers.into_iter().map(|l| StageLayer { name: Some(l.name), visible: l.visible, mask: None, elements: vec![l.element] }).collect();
+        let mut skipped = std::collections::BTreeMap::new();
+        if psd.skipped > 0 {
+            skipped.insert("layer".to_string(), psd.skipped);
+        }
+        (psd.width, psd.height, mapped, psd.last_bitmap, summary, skipped, std::collections::BTreeSet::new())
     } else {
         let drawing = import_image(s, &path, bytes)?;
-        (drawing, s.doc.bitmaps.last().map(|b| b.id.0))
+        if drawing.is_empty() {
+            return Err(EngineError::State(format!("{} has no shapes AniCraft can import yet. {}", path.display(), drawing.report.summary())));
+        }
+        let summary = drawing.report.summary();
+        let (w, h, rpt) = (drawing.width, drawing.height, drawing.report);
+        let mapped: Vec<StageLayer> = drawing.layers.into_iter().map(|l| StageLayer { name: None, visible: true, mask: l.mask, elements: l.elements }).collect();
+        (w, h, mapped, s.doc.bitmaps.last().map(|b| b.id.0), summary, rpt.skipped, rpt.missing_fonts)
     };
-    if drawing.is_empty() {
-        return Err(EngineError::State(format!("{} has no shapes AniCraft can import yet. {}", path.display(), drawing.report.summary())));
-    }
     let mut stage = s.doc.stage;
     let (default_x, default_y) = if match_stage {
-        stage.width = svg_stage_edge(drawing.width)?;
-        stage.height = svg_stage_edge(drawing.height)?;
+        stage.width = svg_stage_edge(width)?;
+        stage.height = svg_stage_edge(height)?;
         (0.0, 0.0)
     } else {
-        ((stage.width as f32 - drawing.width) * 0.5, (stage.height as f32 - drawing.height) * 0.5)
+        ((stage.width as f32 - width) * 0.5, (stage.height as f32 - height) * 0.5)
     };
     // `cx`/`cy` centre it on a point (a drop, ADR 0059); `x`/`y` give its top-left corner.
     let x = match opt_f32(p, "cx")? {
-        Some(cx) => cx - drawing.width * 0.5,
+        Some(cx) => cx - width * 0.5,
         None => opt_f32(p, "x")?.unwrap_or(default_x),
     };
     let y = match opt_f32(p, "cy")? {
-        Some(cy) => cy - drawing.height * 0.5,
+        Some(cy) => cy - height * 0.5,
         None => opt_f32(p, "y")?.unwrap_or(default_y),
     };
     let onto_active = match opt_str(p, "layer")? {
@@ -434,23 +500,49 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         key.elements = els;
         if frame == 0 { vec![Arc::new(key)] } else { vec![Arc::new(anicraft_doc::Keyframe::new(0, frame)), Arc::new(key)] }
     };
-    let texts = drawing.elements().filter(|e| matches!(e.kind, anicraft_doc::ElementKind::Text(_))).count();
-    let count = drawing.elements().count();
-    let masks = drawing.layers.iter().filter(|l| l.mask.is_some()).count();
-    let (width, height, report) = (drawing.width, drawing.height, drawing.report);
-    let mut layers = drawing.layers;
+    let texts = layers.iter().flat_map(|l| l.elements.iter()).filter(|e| matches!(e.kind, anicraft_doc::ElementKind::Text(_))).count();
+    let count: usize = layers.iter().map(|l| l.elements.len()).sum();
+    let masks = layers.iter().filter(|l| l.mask.is_some()).count();
     let (layer_id, ids, made, folder) = if onto_active && layers.len() == 1 && masks == 0 {
         // Onto the active layer's keyframe at the playhead, as a drop on the stage puts it.
-        let els = elements(s, layers.pop().map(|l| l.elements).unwrap_or_default());
+        let popped = layers.pop();
+        let l_visible = popped.as_ref().is_none_or(|l| l.visible);
+        let l_name = popped.as_ref().and_then(|l| l.name.clone()).unwrap_or_else(|| name.clone());
+        let els = elements(s, popped.map(|l| l.elements).unwrap_or_default());
+        let els = if l_visible || els.is_empty() {
+            els
+        } else {
+            // Preserve a hidden imported layer's visibility without hiding unrelated artwork
+            // already on the active layer.
+            let mut inner = anicraft_doc::Layer::new(anicraft_doc::LayerId(s.doc.alloc_id()), l_name.clone());
+            inner.visible = false;
+            let mut kf = anicraft_doc::Keyframe::new(0, 1);
+            kf.elements = els;
+            inner.keyframes = vec![Arc::new(kf)];
+            vec![Arc::new(anicraft_doc::Element {
+                id: anicraft_doc::ElementId(s.doc.alloc_id()),
+                name: l_name,
+                transform: anicraft_geom::Affine::IDENTITY,
+                color: anicraft_doc::ColorEffect::default(),
+                kind: anicraft_doc::ElementKind::Group { members: anicraft_doc::Timeline { layers: vec![Arc::new(inner)] } },
+            })]
+        };
         let ids: Vec<anicraft_doc::ElementId> = els.iter().map(|e| e.id).collect();
         s.editable_keyframe()?.elements.extend(els);
         (s.layer, ids, 0, None)
     } else if layers.len() == 1 && masks == 0 {
-        // One layer, named after the file, as Import to Stage always made.
-        crate::cmds_timeline::new_layer(s, &json!({"name": name}))?;
-        let els = elements(s, layers.pop().map(|l| l.elements).unwrap_or_default());
+        let popped = layers.pop();
+        let layer_name = popped
+            .as_ref()
+            .and_then(|l| l.name.as_deref())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(&name);
+        crate::cmds_timeline::new_layer(s, &json!({"name": layer_name}))?;
+        let l_visible = popped.as_ref().is_none_or(|l| l.visible);
+        let els = elements(s, popped.map(|l| l.elements).unwrap_or_default());
         let ids: Vec<anicraft_doc::ElementId> = els.iter().map(|e| e.id).collect();
         let layer = s.layer_mut(None)?;
+        layer.visible = l_visible;
         layer.keyframes = keys(els);
         layer.normalize();
         (layer.id, ids, 1, None)
@@ -496,7 +588,9 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
                 inside = Some(ml.id);
                 stack.push(ml);
             }
-            let mut cl = new_layer(s, format!("Layer {}", n + 1), anicraft_doc::LayerKind::Normal, inside);
+            let layer_name = l.name.unwrap_or_else(|| format!("Layer {}", n + 1));
+            let mut cl = new_layer(s, layer_name, anicraft_doc::LayerKind::Normal, inside);
+            cl.visible = l.visible;
             let els = elements(s, l.elements);
             if top.is_none() {
                 top = Some((cl.id, els.iter().map(|e| e.id).collect()));
@@ -527,9 +621,9 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         "bitmap": bitmap,
         "width": width,
         "height": height,
-        "report": report.summary(),
-        "skipped": report.skipped,
-        "missing_fonts": report.missing_fonts,
+        "report": report_summary,
+        "skipped": skipped,
+        "missing_fonts": missing_fonts,
     }))
 }
 
@@ -611,8 +705,9 @@ fn timeline_len(s: &Session, id: anicraft_doc::SymbolId) -> usize {
     s.doc.library.iter().find(|x| x.id == id).map_or(0, |x| x.timeline.layers.len())
 }
 
-/// A PNG or JPEG as a bitmap in the document, and the one shape that shows it: a rectangle of
-/// the image's size filled with it. JPEGs are kept as PNG (lossless, so nothing degrades).
+/// A PNG, JPEG, BMP, WebP or GIF as a bitmap in the document, and the one shape that shows it:
+/// a rectangle of the image's size filled with it. Non-PNG images are kept as PNG (lossless,
+/// so nothing degrades; animated GIF and WebP keep their first frame).
 fn import_image(s: &mut Session, path: &std::path::Path, bytes: Vec<u8>) -> Result<anicraft_svg::SvgImport> {
     let id = anicraft_doc::BitmapId(s.doc.alloc_id());
     let name: String = path.file_name().map_or_else(|| "image".into(), |n| n.to_string_lossy().chars().take(128).collect());
@@ -767,11 +862,11 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // ffmpeg writes the file, not `vfs`: the automation roots are asked here (ADR 0124).
     let path = crate::access::for_program(&path, crate::access::Access::Write)?;
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let raw_ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     // Sound is encoded by the same ffmpeg: Opus in WebM (royalty-free), AAC in MP4.
-    let (codec, audio_codec): (&[&str], &[&str]) = match ext.as_deref() {
-        Some("webm") => (&["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "30", "-row-mt", "1"], &["-c:a", "libopus", "-b:a", "160k"]),
-        Some("mp4" | "m4v" | "mov") => (&["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart"], &["-c:a", "aac", "-b:a", "192k"]),
+    let (ext, codec, audio_codec): (&str, &[&str], &[&str]) = match raw_ext.as_deref() {
+        Some("webm") => ("webm", &["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "30", "-row-mt", "1"], &["-c:a", "libopus", "-b:a", "160k"]),
+        Some(ext @ ("mp4" | "m4v" | "mov")) => (ext, &["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart"], &["-c:a", "aac", "-b:a", "192k"]),
         _ => return Err(EngineError::Param("video goes to .mp4 or .webm".into())),
     };
     let last = s.doc.frame_count().saturating_sub(1);
@@ -782,11 +877,17 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let view = View::stage(&s.doc, scale_param(p)?);
     let (w, h, fps) = (view.width, view.height, s.doc.stage.fps);
+    let want_audio = opt_bool(p, "audio")?.unwrap_or(true);
     let program = ffmpeg_program(p)?;
+    // Write to a sibling temporary file with the same extension, then rename into place on
+    // success, so a failure or cancel never destroys an existing output file.
+    let tmp_name = format!(".anicraft-video-{}-{}.{ext}", std::process::id(), crate::vfs::random_suffix());
+    let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
+    let tmp = crate::access::for_program(&tmp, crate::access::Access::Write)?;
     let size = format!("{w}x{h}");
     let rate = format!("{fps}");
     // The soundtrack (when the movie has sounds) goes to ffmpeg as a WAV beside the frames.
-    let track = if opt_bool(p, "audio")?.unwrap_or(true) && anicraft_doc::sound::has_sounds(&s.doc) { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
+    let track = if want_audio && anicraft_doc::sound::has_sounds(&s.doc) { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
     let mut args: Vec<&std::ffi::OsStr> = Vec::new();
     for a in ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"] {
         args.push(a.as_ref());
@@ -805,18 +906,18 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     if track.is_some() {
         args.extend(audio_codec.iter().map(std::ffi::OsStr::new));
     }
-    args.push(path.as_os_str());
-    let mut child = std::process::Command::new(&program)
+    args.push(tmp.as_os_str());
+    let mut command = std::process::Command::new(&program);
+    command
         .args(&args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            EngineError::State(format!(
-                "AniCraft makes video with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it."
-            ))
-        })?;
+        .stderr(std::process::Stdio::piped());
+    let mut child = crate::video::spawn(&mut command).map_err(|e| {
+        EngineError::State(format!(
+            "AniCraft makes video with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it."
+        ))
+    })?;
     // Read ffmpeg's messages as they come, so a full pipe never stalls it.
     let mut err_pipe = child.stderr.take();
     let messages = std::thread::spawn(move || {
@@ -854,20 +955,36 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     if matches!(failure, Some(EngineError::Cancelled)) {
-        // Cancelled while publishing: ffmpeg stops, and its unfinished file goes.
+        // Cancelled while publishing: ffmpeg stops, and its unfinished temp file goes.
         let _ = child.kill();
     }
-    let status = child.wait()?;
-    let log = messages.join().unwrap_or_default();
-    if let Some(e) = failure {
-        if matches!(e, EngineError::Cancelled) {
-            let _ = crate::vfs::remove_file(&path);
+    let status = match child.wait() {
+        Ok(st) => st,
+        Err(e) => {
+            if child.kill().is_ok() {
+                let _ = child.wait();
+            }
+            let _ = crate::vfs::remove_file(&tmp);
+            return Err(e.into());
         }
+    };
+    let log = messages.join().unwrap_or_default();
+    // A cancel that came after the last frame was sent still wins: the existing file stays.
+    if failure.is_none() && job.is_some_and(|j| j.cancelled()) {
+        failure = Some(EngineError::Cancelled);
+    }
+    if let Some(e) = failure {
+        let _ = crate::vfs::remove_file(&tmp);
         return Err(e);
     }
     if !status.success() || written != to - from + 1 {
+        let _ = crate::vfs::remove_file(&tmp);
         let tail: Vec<&str> = log.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(EngineError::Format(format!("ffmpeg could not make the video ({status}): {}", if tail.is_empty() { "no message".to_string() } else { tail.join(" | ") })));
+    }
+    if let Err(e) = crate::vfs::rename(&tmp, &path) {
+        let _ = crate::vfs::remove_file(&tmp);
+        return Err(e.into());
     }
     let bytes = crate::vfs::len(&path).unwrap_or(0);
     Ok(cut.noted(json!({"written": path.display().to_string(), "frames": written, "bytes": bytes, "width": w, "height": h, "fps": fps, "audio": track.is_some()})))

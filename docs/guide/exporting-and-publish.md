@@ -77,6 +77,9 @@ AniCraft doesn't bundle a video encoder.
   environment variable to its location. If ffmpeg can't be found, AniCraft says how to get it.
 * Odd sizes are padded to even ones, which most video formats need.
 * Button sounds stay out of the soundtrack.
+* Video exports need permission to create a temporary file beside the target. On success they
+  replace the destination entry rather than write through it. A failed or cancelled export leaves
+  an existing file in place; after an interrupted export a leftover `.anicraft-video-…` file can remain.
 
 ### Sprite sheet
 
@@ -87,8 +90,9 @@ stage colour.
 
 ### Lottie
 
-A Lottie JSON animation for websites and apps. Shapes, strokes, solid and gradient fills,
-colour effects, opacity and masks come across, and every frame shows what AniCraft shows.
+A Lottie JSON animation for websites and apps. Shapes, placed bitmaps (embedded as PNG assets),
+strokes, solid and gradient fills, colour effects, opacity and masks come across, and every frame
+shows what AniCraft shows.
 
 Tweens become Lottie keyframes with Lottie's own eases, so the file stays small and the motion
 is smooth on any screen: No Ease, Classic Ease, Quad, Cubic, Back and Bounce, Bézier handles
@@ -100,7 +104,9 @@ every frame, and the status bar says so.
 
 Some things can't be written exactly; the status bar names them after the export:
 
-* bitmaps and bitmap fills, and sound;
+* bitmap fills (shapes filled with a bitmap), colour effects on bitmaps (opacity is kept),
+  skewed bitmaps (not every Lottie player skews layers), and
+  sound;
 * masks inside masks (the innermost is kept);
 * symbols fading as one (each shape fades on its own);
 * stretched round gradients (drawn as circles), gradient focal points (drawn centred),
