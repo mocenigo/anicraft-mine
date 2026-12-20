@@ -27,9 +27,132 @@ pub fn new(ctx: &egui::Context, title: impl Into<egui::WidgetText>) -> egui::Win
     egui::Window::new(title).constrain_to(work_area(ctx))
 }
 
+fn settings_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("anicraft_settings")
+}
+
+pub fn settings_open(raw: &egui::RawInput) -> bool {
+    raw.viewports.contains_key(&settings_id())
+}
+
+/// A click in the editor must not edit the document behind a native settings dialog.
+pub fn guard_settings(raw: &mut egui::RawInput) {
+    if raw.viewport_id == egui::ViewportId::ROOT && settings_open(raw) {
+        raw.events.retain(|e| {
+            matches!(
+                e,
+                egui::Event::WindowFocused(_)
+                    | egui::Event::PointerGone
+                    | egui::Event::Key { pressed: false, .. }
+                    | egui::Event::PointerButton { pressed: false, .. }
+            )
+        });
+        raw.dropped_files.clear();
+        raw.hovered_files.clear();
+    }
+}
+
+/// Show the same form in a native window when available. Returns true on a native dismissal.
+pub fn settings(
+    ctx: &egui::Context,
+    title: &str,
+    size: egui::Vec2,
+    screenshot: bool,
+    fallback: egui::Window<'_>,
+    mut body: impl FnMut(&mut egui::Ui),
+) -> bool {
+    if crate::platform::native_settings(ctx, screenshot) {
+        let id = settings_id();
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_decorations(true)
+            .with_resizable(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false);
+        let (opening, active, root) =
+            ctx.input(|i| (!i.raw.viewports.contains_key(&id), i.raw.viewports.values().any(|v| v.focused == Some(true)), i.viewport().outer_rect));
+        // Keep the dialog above the editor through a focus change, but never above other apps.
+        builder = builder.with_window_level(if active { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal });
+        if opening {
+            builder = builder.with_inner_size(size).with_clamp_size_to_monitor_size(true);
+            if let Some(rect) = root {
+                builder = builder.with_position(rect.center() - size / 2.0);
+            }
+        }
+        let mut close = false;
+        let _paused = crate::gpu_stage::paused();
+        if ctx
+            .try_show_viewport_immediate(id, builder, |ui, class| {
+                if class == egui::ViewportClass::EmbeddedWindow {
+                    crate::a11y::name_own_title_bar(ui, title);
+                    body(ui);
+                } else {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(crate::theme::T.panel).inner_margin(10)).show(ui, &mut body);
+                }
+                close |= ui.input_mut(|i| {
+                    i.viewport().close_requested()
+                        || i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)
+                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                });
+            })
+            .is_some()
+        {
+            if close {
+                ctx.request_repaint();
+            } else if ctx.input(|i| i.focused) {
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+            }
+            return close;
+        }
+    }
+    let shown = fallback.show(ctx, body);
+    crate::a11y::name_title_bar(&shown, title);
+    false
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn dismiss_settings(show: impl FnOnce(&egui::Context, egui::RawInput)) {
+        use egui::{Event, Key, ViewportId, ViewportInfo, WindowLevel};
+        if crate::platform::OS != crate::platform::Os::Mac {
+            return;
+        }
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let id = settings_id();
+        let mut root = egui::RawInput::default();
+        root.viewports.insert(id, ViewportInfo::default());
+        let press =
+            Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        root.events.push(press.clone());
+        guard_settings(&mut root);
+        assert!(root.events.is_empty());
+        let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = opened.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, vp| {
+            seen.set(true);
+            assert_eq!(vp.ids.this, id);
+            assert_eq!(vp.builder.window_level, Some(WindowLevel::AlwaysOnTop));
+            assert_eq!(vp.builder.minimize_button, Some(false));
+            assert_eq!(vp.builder.maximize_button, Some(false));
+            assert_eq!(vp.builder.decorations, Some(true));
+            let mut raw = egui::RawInput { viewport_id: id, ..Default::default() };
+            raw.viewports.insert(id, ViewportInfo::default());
+            raw.events.push(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+            guard_settings(&mut raw);
+            let mut out = ctx.run_ui(raw, vp.viewport_ui_cb);
+            out.textures_delta.clear();
+        });
+        root.viewports.entry(ViewportId::ROOT).or_default().focused = Some(true);
+        show(&ctx, root.clone());
+        assert!(opened.get());
+        root.viewports.remove(&id);
+        root.events.push(press);
+        guard_settings(&mut root);
+        assert_eq!(root.events.len(), 1);
+    }
 
     /// Runs one frame of a 800 × 600 window with a 24 px bar, a window asked to sit at the very
     /// top, and returns where it was drawn.

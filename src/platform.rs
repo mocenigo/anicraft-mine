@@ -861,6 +861,11 @@ pub fn menu_inset() -> f32 {
 
 // ----- more than one window (ADR 0062) ---------------------------------------------------------
 
+/// Screenshots cover only the editor, so their dialogs stay inside it.
+pub fn native_settings(ctx: &egui::Context, screenshot: bool) -> bool {
+    OS == Os::Mac && !screenshot && !ctx.embed_viewports()
+}
+
 /// Where Test Movie plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MovieHost {

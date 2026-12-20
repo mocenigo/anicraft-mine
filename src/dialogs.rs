@@ -441,7 +441,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
     #[cfg(not(target_arch = "wasm32"))]
     let mut allow_agents: Option<bool> = None;
     let title = if crate::platform::OS == crate::platform::Os::Mac { tr!("Settings") } else { tr!("Preferences") };
-    let shown = crate::windows::new(ctx, title)
+    let window = crate::windows::new(ctx, title)
         // An id of its own: the window keeps its place when the language changes.
         .id(egui::Id::unique("prefs_window"))
         .open(&mut open)
@@ -449,10 +449,11 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
         .resizable(false)
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
-        .default_width(560.0)
-        .show(ctx, |ui| {
+        .default_width(560.0);
+    let closed =
+        crate::windows::settings(ctx, title, egui::vec2(600.0, 640.0), app.shot.is_some(), window, |ui| {
             // Taller than small windows: the sections scroll, the footer stays.
-            let max_h = (ctx.content_rect().height() - 160.0).max(200.0);
+            let max_h = if ui.ctx().viewport_id() == egui::ViewportId::ROOT { (ctx.content_rect().height() - 160.0).max(200.0) } else { (ui.available_height() - 50.0).max(1.0) };
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                 // A two-column form: labels in a fixed left column, controls and the notes that
                 // explain them in the right one.
@@ -821,7 +822,6 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
             ui.separator();
             ui.label(text(Type::Caption, tr!("{os} · settings stored in {place}", os = crate::platform::OS.name(), place = crate::platform::settings_place())));
         });
-    a11y::name_title_bar(&shown, title);
     if reset_confirms {
         app.skip_confirm.clear();
     }
@@ -850,7 +850,19 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
         open = false;
     }
-    app.show_prefs = open;
+    app.show_prefs = open && !closed;
+}
+
+#[test]
+fn settings_stays_above_the_editor_and_escape_closes_it() {
+    crate::windows::tests::dismiss_settings(|ctx, input| {
+        let mut app = App::with_context(ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.shot = None;
+        app.show_prefs = true;
+        let mut out = ctx.run_ui(input, |_| preferences(&mut app, ctx));
+        out.textures_delta.clear();
+        assert!(!app.show_prefs);
+    });
 }
 
 /// What Preferences › Theme has picked: following the system, a built-in palette, or a theme
