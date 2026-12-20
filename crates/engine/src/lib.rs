@@ -15,9 +15,12 @@ pub mod cmds_brush;
 mod cmds_camera;
 mod parenting;
 mod cmds_draw;
+mod cmds_array;
 pub mod cmds_filter;
 pub mod cmds_ease;
 pub mod cmds_envelope;
+pub mod cmds_primitive;
+pub mod cmds_wand;
 pub mod cmds_drop;
 pub mod cmds_erase;
 mod cmds_file;
@@ -28,10 +31,12 @@ mod cmds_modify;
 mod origin_tests;
 #[cfg(test)]
 mod pivot_tests;
-mod cmds_motion;
+pub mod cmds_motion;
 mod cmds_retime;
 mod cmds_hints;
+mod cmds_effects;
 mod cmds_layer;
+pub mod cmds_symbol_frames;
 pub mod cmds_library;
 pub mod cmds_macro;
 pub mod cmds_paint;
@@ -48,7 +53,9 @@ mod cmds_recovery;
 mod cmds_script;
 pub mod cmds_plugin;
 mod cmds_scene;
+pub mod cmds_frame_ops;
 pub mod cmds_sound;
+pub mod cmds_symbol_layers;
 pub mod cmds_audio_keys;
 pub mod cmds_data;
 pub mod data_import;
@@ -75,9 +82,11 @@ pub mod selection;
 pub mod snap;
 pub mod trace;
 pub mod transfer;
+pub mod paint_preview;
 pub mod params;
 pub mod plugin_export;
 pub mod player;
+mod psd;
 pub mod publish;
 pub mod vfs;
 pub mod video;
@@ -102,6 +111,7 @@ pub use anicraft_svg as svg;
 /// Whether a path is an Animate document (`.fla`, `.xfl`, or an XFL folder) that `file.open`
 /// imports.
 pub use cmds_file::{Import, import_package, is_animate};
+pub use cmds_array::{ArrayEaseMode, ArrayEasing, ArrayPropertyStop, CLOSED_SWEEP_LIMIT, GridPropertyDistribution, GridStagger, GridStaggerAxis, MAX_ARRAY_INSTANCES, RadialDistribution, array_timeline_default_duration};
 pub use cmds_modify::{Item as SelectedItem, transform_origins};
 
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +122,8 @@ pub enum EngineError {
     Param(String),
     #[error("{0}")]
     State(String),
+    #[error("{message}")]
+    ArrayDuration { message: String, suggested: Option<u32> },
     #[error("file format: {0}")]
     Format(String),
     #[error("I/O: {0}")]
@@ -158,6 +170,8 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_file::specs());
     v.extend(plugin_export::specs());
     v.extend(cmds_envelope::specs());
+    v.extend(cmds_primitive::specs());
+    v.extend(cmds_wand::specs());
     v.extend(publish::specs());
     v.extend(cmds_recent::specs());
     v.extend(cmds_desktop::specs());
@@ -165,6 +179,7 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_recovery::specs());
     v.extend(cmds_timeline::specs());
     v.extend(cmds_layer::specs());
+    v.extend(cmds_effects::specs());
     v.extend(cmds_camera::specs());
     v.extend(parenting::specs());
     v.extend(cmds_bone::specs());
@@ -178,9 +193,11 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(onion::specs());
     v.extend(multi::specs());
     v.extend(cmds_draw::specs());
+    v.extend(cmds_array::specs());
     v.extend(cmds_view::specs());
     v.extend(cmds_group::specs());
     v.extend(cmds_library::specs());
+    v.extend(cmds_symbol_frames::specs());
     v.extend(merge::specs());
     v.extend(cmds_modify::specs());
     v.extend(cmds_path::specs());
@@ -202,6 +219,8 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_shape::specs());
     v.extend(cmds_plugin::specs());
     v.extend(cmds_sound::specs());
+    v.extend(cmds_frame_ops::specs());
+    v.extend(cmds_symbol_layers::specs());
     v.extend(cmds_audio_keys::specs());
     v.extend(cmds_video::specs());
     v.extend(cmds_actions::specs());
@@ -246,7 +265,7 @@ pub use cmds_layer::LAYER_COLORS;
 /// The command namespaces that change a timeline's layers and frames, refused while a group is
 /// open for editing (ADR 0073): a group is one layer and one frame. A name ending in `.` is a
 /// namespace, any other one command.
-const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "sound.place", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
+const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
 
 /// Last addressable frame (0-based); about 70 minutes at 24 fps.
 pub const MAX_FRAME: u32 = anicraft_doc::MAX_FRAME;
@@ -427,6 +446,9 @@ pub struct Session {
     history: History,
     /// Open gesture (e.g. a drag): commands inside it coalesce into one undo step.
     gesture: Option<Snapshot>,
+    /// Array owns its gesture until the artist explicitly commits or cancels it.
+    array_preview: bool,
+    array_positions: Option<cmds_array::PositionPreview>,
     /// Display list of `(state, scene, frame)`, shared by hit testing, bounds and overlays.
     dl_cache: RefCell<Option<CachedList>>,
     /// Copied elements (and the symbols they use), outside the document so undo leaves it alone.
@@ -463,6 +485,9 @@ pub struct Session {
     /// tint and opacity, or `None` for no overlay (the default; the app sets it from its theme).
     /// View state, like the playhead: never in the document or its undo history.
     pub hit_area: Option<(anicraft_doc::Rgba, f32)>,
+    /// The colour of the swatch under the pointer, shown on the stage alone (#436): view state,
+    /// never in the document or its undo history ([`paint_preview`]).
+    pub paint_preview: Option<paint_preview::PaintPreview>,
     /// The last picture of an open symbol in place, by its key (ADR 0045).
     picture_cache: RefCell<Option<(u64, Arc<editing::StagePicture>)>>,
     /// A publish this session runs: its Cancel and frame count, which exports check (ADR 0060).
@@ -546,6 +571,7 @@ pub struct Floating {
 /// at once (the parts must be elements to be selected) and records no undo step. It is taken
 /// back as soon as the selection lets go of its pieces with nothing else changed; the first edit
 /// that uses it records one step from before the cut.
+#[derive(Clone)]
 struct Provisional {
     /// Before the cut.
     before: history::Snapshot,
@@ -593,6 +619,8 @@ impl Session {
             text_style: cmds_text::TextStyle::default(),
             history: History::default(),
             gesture: None,
+            array_preview: false,
+            array_positions: None,
             dl_cache: RefCell::new(None),
             clipboard: cmds_modify::Clipboard::default(),
             frame_clipboard: cmds_frames::FrameClipboard::default(),
@@ -610,6 +638,7 @@ impl Session {
             pending_cut: None,
             gesture_cut: None,
             hit_area: None,
+            paint_preview: None,
             picture_cache: RefCell::new(None),
             job: None,
             staged_video: None,
@@ -631,7 +660,16 @@ impl Session {
     /// Whether the document differs from the last saved (or opened) state. Undoing back to
     /// the saved state makes it clean again.
     pub fn is_dirty(&self) -> bool {
-        self.saved_state != Some(self.state)
+        self.saved_state != Some(self.committed_document().1)
+    }
+
+    /// The artwork and state to keep in recovery, excluding an uncommitted Array preview.
+    pub fn committed_document(&self) -> (&Document, StateId) {
+        if self.array_preview && let Some(base) = &self.gesture {
+            (&base.doc, base.state)
+        } else {
+            (&self.doc, self.state)
+        }
     }
 
     /// Marks the current state as saved.
@@ -679,6 +717,9 @@ impl Session {
 
     /// Ends the open gesture, recording one undo step if the document changed.
     pub fn end_gesture(&mut self) {
+        if self.array_preview {
+            return;
+        }
         let cut = self.gesture_cut.take();
         let Some(before) = self.gesture.take() else { return };
         if let Some(cut) = &cut {
@@ -767,6 +808,15 @@ impl Session {
 
     /// Runs a command by id. Mutating commands are atomic: on error the document is restored.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        self.require_no_array_preview()?;
+        if id == "array.create" {
+            // Reject before command dispatch can settle a provisional edit.
+            self.require_spatial_array_frame()?;
+        }
+        self.execute_command(id, params)
+    }
+
+    fn execute_command(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         // An agent's command names files inside its automation roots only (ADR 0124); checked
         // first, so neither the confirmation below nor the command looks at a refused file.
@@ -779,7 +829,15 @@ impl Session {
             return Err(EngineError::NeedsConfirmation(format!("{} {} (pass \"confirm\": true to proceed)", c.title, c.message)));
         }
         self.group_allows(&spec)?;
+        // If `settle_cut` heals a live provisional cut before a mutating command (such as a fresh
+        // marquee or lasso), save the entry state so a failing command restores it atomically.
+        let healed_cut = if spec.mutates && self.live_cut().is_some() {
+            Some((self.snapshot(spec.label), self.provisional.clone(), self.saved_state, self.rec.clone(), self.revision))
+        } else {
+            None
+        };
         self.settle_cut(id, params);
+        let healed_cut = healed_cut.filter(|_| self.provisional.is_none());
         if !spec.mutates {
             let r = (spec.run)(self, params);
             self.settle_cut(id, params);
@@ -850,8 +908,16 @@ impl Session {
                 Ok(v)
             }
             Err(e) => {
-                // Back to the cut, which stays provisional, or to before the command.
-                self.restore(rollback.unwrap_or(before));
+                if let Some((snap, provisional, saved_state, rec, revision)) = healed_cut {
+                    self.restore(snap);
+                    self.provisional = provisional;
+                    self.saved_state = saved_state;
+                    self.rec = rec;
+                    self.revision = revision;
+                } else {
+                    // Back to the cut, which stays provisional, or to before the command.
+                    self.restore(rollback.unwrap_or(before));
+                }
                 Err(e)
             }
         }
@@ -949,7 +1015,7 @@ impl Session {
         }
         let Some(p) = self.live_cut() else { return };
         let held = self.selection.ids().any(|s| p.inside.contains(&s));
-        let fresh_marquee = id == "raw.select_rect" && params.get("add").and_then(Value::as_bool) != Some(true);
+        let fresh_marquee = matches!(id, "raw.select_rect" | "raw.select_area" | "raw.select_wand") && params.get("add").and_then(Value::as_bool) != Some(true);
         if !held || fresh_marquee || id.starts_with("file.") || id == "edit.undo" || id == "edit.redo" {
             self.heal_cut();
         }
@@ -1033,6 +1099,12 @@ impl Session {
     /// Puts the document back where the open gesture started, keeping the gesture open. A
     /// live preview re-runs from the same start on every change, and Cancel leaves no step.
     pub fn revert_gesture(&mut self) {
+        if !self.array_preview {
+            self.restore_gesture();
+        }
+    }
+
+    fn restore_gesture(&mut self) {
         if self.gesture_cut.is_some() {
             // Back to before the marquee's cut: it is gone.
             self.provisional = None;
@@ -1079,6 +1151,7 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> Result<Value> {
+        self.require_no_array_preview()?;
         self.end_gesture();
         self.heal_cut();
         self.rec.clear();
@@ -1092,6 +1165,7 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> Result<Value> {
+        self.require_no_array_preview()?;
         self.end_gesture();
         self.heal_cut();
         self.rec.clear();
@@ -1106,6 +1180,10 @@ impl Session {
 
     /// Moves through history until `undo_len()` equals `target` (for a History panel click).
     pub fn travel_to(&mut self, target: usize) -> Result<Value> {
+        // An open gesture (a slider still held) becomes its step first: closing it inside the
+        // first redo would drop the steps this was about to redo, and that redo then failed
+        // with "nothing to redo" after the check that there was one.
+        self.end_gesture();
         let mut moved = 0usize;
         while self.history.undo_len() > target && self.history.can_undo() {
             self.undo()?;
@@ -1212,6 +1290,9 @@ impl Session {
     }
 
     pub fn set_frame(&mut self, frame: u32) {
+        if self.array_preview {
+            return;
+        }
         self.frame = frame.min(MAX_FRAME);
         self.fix_selection();
     }
@@ -1326,7 +1407,7 @@ impl Session {
             .map(|l| {
                 json!({
                     "id": l.id.0, "name": l.name, "visible": l.visible, "locked": l.locked, "volume": l.volume, "muted": l.muted,
-                    "keyframes": l.keyframes.iter().map(|k| json!({"start": k.start, "duration": k.duration, "elements": k.elements.len(), "tween": k.tween.as_ref().map(|t| t.easing.label()), "motion": k.motion.as_ref().map(|m| m.tracks.iter().map(|t| t.property.key()).collect::<Vec<_>>()), "keep_area": k.motion.as_ref().map_or(k.tween.as_ref().is_some_and(|t| t.keep_area), |m| m.keep_area), "sound": k.sound.as_ref().map(|f| json!({"sound": f.sound.0, "sync": f.sync.key(), "repeat": f.repeat, "loop": f.looping, "effect": f.effect.key()})), "script": k.script.as_ref().map(anicraft_doc::FrameScript::describe)})).collect::<Vec<_>>()
+                    "keyframes": l.keyframes.iter().map(|k| json!({"start": k.start, "duration": k.duration, "elements": k.elements.len(), "tween": k.tween.as_ref().map(|t| t.easing.label()), "motion": k.motion.as_ref().map(|m| m.tracks.iter().map(|t| t.property.key()).collect::<Vec<_>>()), "keep_area": k.motion.as_ref().map_or(k.tween.as_ref().is_some_and(|t| t.keep_area), |m| m.keep_area), "sound": k.sound.as_ref().map(|f| json!({"sound": f.sound.0, "sync": f.sync.key(), "repeat": f.repeat, "loop": f.looping, "effect": f.effect.key(), "in_frames": f.in_frames, "out_frames": f.out_frames, "offset_frames": f.offset_frames})), "script": k.script.as_ref().map(anicraft_doc::FrameScript::describe)})).collect::<Vec<_>>()
                 })
             })
             .collect();
@@ -1459,6 +1540,8 @@ mod plugin_kinds_tests;
 #[cfg(test)]
 mod tests_sound;
 #[cfg(test)]
+mod frame_ops_tests;
+#[cfg(test)]
 mod tests_audio_keys;
 #[cfg(test)]
 mod video_tests;
@@ -1511,6 +1594,8 @@ mod erase_tests;
 #[cfg(test)]
 mod eyedropper_tests;
 #[cfg(test)]
+mod lasso_fill_tests;
+#[cfg(test)]
 mod gradient_tests;
 #[cfg(test)]
 mod selection_tests;
@@ -1542,5 +1627,7 @@ mod group_tests;
 mod swatch_tests;
 #[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod shape_select_tests;
 #[cfg(test)]
 mod render_budget_tests;

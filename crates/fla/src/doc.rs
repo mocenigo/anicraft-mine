@@ -537,8 +537,8 @@ fn frame_script(text: &str, ctx: &mut Ctx) -> Option<FrameScript> {
 
 /// The sound on a keyframe, as the XFL importer reads a frame's `soundName`: its sync (by
 /// Flash's menu order, 0 event, 1 start, 2 stop, 3 stream; only stream is in the corpus),
-/// repeats and envelope (time in samples at 44.1 kHz, levels `0..=32768`). In and out points
-/// are reported (played whole), as there.
+/// repeats, envelope (time in samples at 44.1 kHz, levels `0..=32768`) and in and out points
+/// (samples at 44.1 kHz too; ADR 0140).
 fn frame_sound(frame: &archive::FrameRec, ctx: &mut Ctx) -> Option<FrameSound> {
     let Some(&id) = ctx.sounds.get(&frame.sound) else {
         ctx.report.skip("frame sounds whose sound isn't in the file");
@@ -571,7 +571,11 @@ fn frame_sound(frame: &archive::FrameRec, ctx: &mut Ctx) -> Option<FrameSound> {
         fs.effect = SoundEffect::Custom(anicraft_doc::sound::clean_points(&points));
     }
     if frame.in_point != 0 || frame.out_point != archive::NO_OUT_POINT {
-        ctx.report.skip("sound in and out points (played whole)");
+        let out = (frame.out_point != archive::NO_OUT_POINT).then(|| f64::from(frame.out_point));
+        let set = ctx.doc.sound(id).map(|s| (s.rate, s.frames)).is_some_and(|(rate, total)| fs.set_points_44k(f64::from(frame.in_point), out, rate, total));
+        if !set {
+            ctx.report.skip("sound in and out points that leave nothing to play (played whole)");
+        }
     }
     Some(fs)
 }
@@ -606,7 +610,7 @@ fn pair_hints(layer: &mut Layer, raw: &HashMap<u32, Vec<archive::HintRec>>, repo
 /// one for everything, or one per property group.
 fn easing(frame: &archive::FrameRec, report: &mut Report) -> (Easing, Vec<(EaseGroup, Easing)>) {
     let acc = (frame.ease as f32).clamp(-100.0, 100.0);
-    let classic = if acc == 0.0 { Easing::Linear } else { Easing::Classic(acc) };
+    let classic = Easing::from_flash_acceleration(acc);
     if frame.eases.iter().all(Vec::is_empty) {
         return (classic, Vec::new());
     }
@@ -677,7 +681,7 @@ fn element(graph: &Graph, n: usize, ctx: &mut Ctx, out: &mut Vec<Arc<Element>>, 
                 ctx.report.skip("instances of missing bitmaps");
                 return;
             };
-            let shape = Shape { path: Arc::new(Path::rect(0.0, 0.0, w, h)), fill: Some(Paint::Bitmap { bitmap, repeat: false, matrix: anicraft_geom::Affine::IDENTITY }), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None };
+            let shape = Shape { path: Arc::new(Path::rect(0.0, 0.0, w, h)), fill: Some(Paint::Bitmap { bitmap, repeat: false, matrix: anicraft_geom::Affine::IDENTITY }), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None };
             out.push(Arc::new(Element { id: ElementId(ctx.doc.alloc_id()), name: String::new(), transform: b.matrix, color: ColorEffect::default(), kind: ElementKind::Shape(shape) }));
             ctx.report.keep("bitmap instances");
         }
@@ -1015,15 +1019,37 @@ pub fn library(contents: &[u8], report: &mut Report) -> Vec<(String, String)> {
 /// then a u32 item id (what placements refer to; not always the stream's number) and a symbol
 /// type byte (0 graphic, 1 button, 2 movie clip).
 pub fn library_items(contents: &[u8]) -> Vec<LibraryItem> {
+    collect_library_items(contents, &mut 0)
+}
+
+/// Farthest a library label is read after its stream name, as stored.
+const LIBRARY_LABEL_WINDOW: usize = 256;
+
+/// [`library_items`], counting each `after_marker` probe in `looks`. Failed look-aheads
+/// remember an interval of positions that are not labels, so overlapping 256-byte windows
+/// do not decode the same bytes again. The outer index still moves by one on failure, so a
+/// real `01 80 17` that starts inside a failed window is still tried. `after_marker` depends
+/// only on `contents` at `j`, so skipping a stored-empty interval cannot hide a label the
+/// old scan would have taken: the first success in `[from, from + 256)` is unchanged.
+fn collect_library_items(contents: &[u8], looks: &mut usize) -> Vec<LibraryItem> {
     let mut out = Vec::new();
     let mut i = 0usize;
+    // `[empty_lo, empty_hi)` has already been probed: `after_marker` is `None` there.
+    let mut empty_lo = 0usize;
+    let mut empty_hi = 0usize;
     while i + STREAM_NAME_PREFIX.len() + 2 <= contents.len() {
         if contents.get(i..i + 2) == Some(&STREAM_NAME_PREFIX[..]) && contents.get(i + 2) == Some(&0x17)
             && let Some((name, from)) = marked_string(contents, i + 2, 0x17) {
                 // The label follows within the same record: take the first string ahead.
-                let to = (from + 256).min(contents.len());
+                let to = (from + LIBRARY_LABEL_WINDOW).min(contents.len());
                 let mut found = false;
-                for j in from..to {
+                let mut j = from;
+                while j < to {
+                    if j >= empty_lo && j < empty_hi {
+                        j = empty_hi;
+                        continue;
+                    }
+                    *looks += 1;
                     // `j` is the marker's last byte; the length, then the UTF-16 units.
                     if let Some((label, end)) = after_marker(contents, j) {
                         let id = contents.get(end..end + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
@@ -1038,8 +1064,60 @@ pub fn library_items(contents: &[u8]) -> Vec<LibraryItem> {
                         }
                         break;
                     }
+                    j += 1;
                 }
                 // A name with no label ahead is no entry: on past it.
+                if !found {
+                    if empty_hi < from || empty_lo > to {
+                        empty_lo = from;
+                        empty_hi = to;
+                    } else {
+                        empty_lo = empty_lo.min(from);
+                        empty_hi = empty_hi.max(to);
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        i += 1;
+    }
+    out
+}
+
+/// [`library_items`] and the number of `after_marker` probes the scan made.
+#[cfg(test)]
+pub(crate) fn library_items_with_looks(contents: &[u8]) -> (Vec<LibraryItem>, usize) {
+    let mut looks = 0usize;
+    let items = collect_library_items(contents, &mut looks);
+    (items, looks)
+}
+
+/// The scan before the empty-interval skip: a 256-byte look-ahead, then `i += 1` on failure.
+/// Tests keep it as the reference for what a label-finding scan must still return.
+#[cfg(test)]
+pub(crate) fn library_items_quadratic(contents: &[u8]) -> Vec<LibraryItem> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + STREAM_NAME_PREFIX.len() + 2 <= contents.len() {
+        if contents.get(i..i + 2) == Some(&STREAM_NAME_PREFIX[..]) && contents.get(i + 2) == Some(&0x17)
+            && let Some((name, from)) = marked_string(contents, i + 2, 0x17) {
+                let to = (from + LIBRARY_LABEL_WINDOW).min(contents.len());
+                let mut found = false;
+                for j in from..to {
+                    if let Some((label, end)) = after_marker(contents, j) {
+                        let id = contents.get(end..end + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+                        let kind = contents.get(end + 4).copied();
+                        i = end;
+                        found = true;
+                        if let (Some(id), Some(kind)) = (id, kind)
+                            && (name.starts_with("S ") || name.starts_with("Symbol "))
+                        {
+                            let parent = library::symbol_parent(contents, end + 5);
+                            out.push(LibraryItem { stream: name, label, id, kind, parent });
+                        }
+                        break;
+                    }
+                }
                 if !found {
                     i += 1;
                 }

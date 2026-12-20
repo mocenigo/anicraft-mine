@@ -23,6 +23,8 @@ Animator and Designer, plus your own saved workspaces and Reset.
 | Properties | Properties on the right (**Window › Properties**). |
 | Library | The Library on the right (**Window › Library**). |
 | Motion Editor | A tab beside the timeline (**Window › Motion Editor**). |
+| Frame Picker | **Window › Frame Picker**: pictures of a graphic's frames; click one to start the instance on it, with Create keyframe, looping, keyframes only and a pin. |
+| Layer effects (colour effect, blend, filters on a frame) | Properties › **Layer effects**, for the whole layer or the keyframe at the playhead. Effects in an Animate file aren't read yet. |
 | Actions (**F9**) | The Actions panel, same key (**Window › Actions**). |
 | Movie Explorer (**Alt+F3**) | Same key; a tab next to the Library (**Window › Movie Explorer**). |
 | Output | The Output panel inside Test Movie, and **Window › Output**, which keeps the last run's lines. |
@@ -46,6 +48,7 @@ Most tools have the key you already know.
 |---|---|---|
 | Selection | **V** | Selects raw strokes and fills with the dot pattern; drag an edge to bend it. |
 | Subselection | **A** | Points and handles, on raw drawings and drawing objects. |
+| Lasso | **L** | Freehand loop selection (Polygon mode and Magic Wand aren't there yet). |
 | Free Transform | **Q** | Scale, skew (drag the line between two handles), rotate and move; Shift and Alt as you'd expect. Drag the white circle to move the transformation point, double-click it to centre it; a rotated instance's box turns with it. |
 | Asset Warp | **Shift+Q** | Pins that bend a shape or a bitmap. |
 | Gradient Transform | **F** | Its own button (no flyouts yet). Gradient and bitmap fills, with Lock Fill. |
@@ -70,7 +73,7 @@ Most tools have the key you already know.
 | Zoom | **Z** | |
 | Object Drawing | **J** | Toggles between merge drawing and drawing objects. |
 
-Not in AniCraft yet: the Lasso, Polygon and Magic Wand tools, the 3D tools, the Fluid Brush,
+Not in AniCraft yet: the Polygon and Magic Wand tools, the 3D tools, the Fluid Brush,
 Deco and the Spray Brush. More on the tools in [Drawing](drawing.md); Asset Warp is in
 [Masks, guides, camera and bones](masks-guides-camera-bones.md#asset-warp).
 
@@ -88,6 +91,7 @@ Deco and the Spray Brush. More on the tools in [Drawing](drawing.md); Asset Warp
 | Actions panel | **F9** | Window › Actions |
 | Play and stop | **Enter** | Control › Play |
 | Previous and next frame | **,** and **.** | Control |
+| Previous and next keyframe of the active layer | **Alt+,** and **Alt+.** | Control |
 | Test Movie | **Ctrl+Enter** | Control › Test Movie |
 | Publish | **Shift+F12** | File › Publish |
 | Publish Settings | **Ctrl+Shift+F12** | File › Publish Settings… |
@@ -95,6 +99,12 @@ Deco and the Spray Brush. More on the tools in [Drawing](drawing.md); Asset Warp
 | Edit symbols | **Ctrl+E** | Edit › Edit Symbols |
 | Break apart | **Ctrl+B** | Modify › Break Apart |
 | Distribute to layers | **Ctrl+Shift+D** | Modify › Timeline › Distribute to Layers |
+| Distribute to keyframes | | Modify › Timeline › Distribute to Keyframes |
+| Reverse frames | | Modify › Timeline › Reverse Frames. A long last hold stays at the end unless you select all of it: see [Reverse Frames](timeline.md#reverse-frames) |
+| Convert to frame-by-frame animation | | Modify › Timeline › Convert to Frame-by-Frame Animation |
+| Break apart a symbol to layers | | Modify › Break Apart Symbol to Layers |
+| Convert layers to a symbol | | Modify › Convert Layers to Symbol |
+| Split audio | | Modify › Timeline › Split Audio, or right-click the frames |
 | Duplicate | **Ctrl+D** | Edit › Duplicate |
 | Paste in place | **Ctrl+Shift+V** | Edit › Paste in Place |
 | Deselect all | **Ctrl+Shift+A** | Edit › Deselect All |

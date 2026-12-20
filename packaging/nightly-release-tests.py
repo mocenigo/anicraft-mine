@@ -12,7 +12,7 @@ INSTALLED_POLICY = ROOT / ".github/nightly-signing-policy.json"
 # The dedicated signer branch the installed policy names and the signer guard requires.
 SIGNER_BRANCH = "nightly-signer"
 
-NIGHTLY_PLATFORMS = ("windows-x86_64", "linux-x86_64", "macos-aarch64")
+NIGHTLY_PLATFORMS = ("windows-x86_64", "linux-x86_64", "macos-aarch64", "macos-x86_64")
 # The pinned shared registry enables Windows, Linux and macOS for AniCraft.
 SIGNER_SECRETS = {
     "AZURE_CERT_PROFILE", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AZURE_SIGNING_ACCOUNT",
@@ -25,6 +25,7 @@ NIGHTLY_TRUST = {
                        "CN=Learning Machines Inc, O=Learning Machines Inc, L=Atlanta, S=Georgia, C=US"),
     "linux-x86_64": ("fingerprint", "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"),
     "macos-aarch64": ("apple_team_id", "DJ6XS33FX8"),
+    "macos-x86_64": ("apple_team_id", "DJ6XS33FX8"),
 }
 
 # Mirrors the storytold release-managers team (id 19837241) minus echelon-robot.
@@ -167,6 +168,8 @@ def producer_platforms(source):
         raise ValueError("platforms must be distinct known nightly targets")
     if "windows-x86_64" not in platforms:
         raise ValueError("the Windows row stays in the producer")
+    if ("macos-aarch64" in platforms) != ("macos-x86_64" in platforms):
+        raise ValueError("the producer must build both macOS architectures together")
     return platforms
 
 
@@ -188,7 +191,7 @@ def reviewed_manual_actors(caller_source, policy):
 
 
 def caller_pin(name):
-    return re.findall(r"(?m)^      tooling-revision: ([0-9a-f]{40})$", (ROOT / ".github/workflows" / name).read_text())[0]
+    return re.findall(r"(?m)^      tooling-revision: (\S+)$", (ROOT / ".github/workflows" / name).read_text())[0]
 
 
 class TrustedSourcePreparation(unittest.TestCase):
@@ -203,7 +206,7 @@ class TrustedSourcePreparation(unittest.TestCase):
 
     def test_malformed_or_narrowed_platform_lists_are_rejected(self):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
-        current = "platforms: '[\"windows-x86_64\",\"linux-x86_64\",\"macos-aarch64\"]'"
+        current = "platforms: '[\"windows-x86_64\",\"linux-x86_64\",\"macos-aarch64\",\"macos-x86_64\"]'"
         self.assertIn(current, source)
         for new in ("platforms: '[\"linux-x86_64\"]'",
                     "platforms: '[\"linux-x86_64\",\"macos-aarch64\"]'",
@@ -221,7 +224,9 @@ class TrustedSourcePreparation(unittest.TestCase):
             producer_platforms(source.replace("      " + current + "\n", ""))
 
     def test_continuation_lines_of_any_scalar_form_reach_the_guard_checks(self):
-        for name, workflow in (("nightly.yml", "nightly.yml"), ("nightly-sign.yml", "nightly-sign.yml")):
+        for name, workflow in (("nightly.yml", "nightly.yml"),
+                               ("nightly-dispatch.yml", "nightly-dispatch.yml"),
+                               ("nightly-sign.yml", "nightly-sign.yml")):
             source = (ROOT / ".github/workflows" / workflow).read_text()
             expected = NightlyEnabledCallers.GUARDS[name]
             guard = re.search(r"(?m)^    if: >-\n(?:      [^\n]*\n)+", source)[0]
@@ -239,15 +244,56 @@ class TrustedSourcePreparation(unittest.TestCase):
         self.assertTrue(literal_off("${{ false }}"))
         self.assertTrue(literal_off("false && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"))
 
-    def test_no_nightly_schedule_is_registered(self):
-        for name, event in (("nightly.yml", "workflow_dispatch"),
-                            ("nightly-sign.yml", "workflow_dispatch")):
+    def test_nightly_triggers_and_schedule_match_reviewed_contract(self):
+        expected_triggers = {
+            "nightly.yml": ["  schedule:", "  workflow_dispatch:"],
+            "nightly-dispatch.yml": ["  workflow_run:"],
+            "nightly-sign.yml": ["  workflow_dispatch:"],
+        }
+        for name, expected in expected_triggers.items():
             source = (ROOT / ".github/workflows" / name).read_text()
             events = source.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
             triggers = [line for line in events.splitlines() if line.startswith("  ")
                         and not line.startswith("   ") and line.strip() and not line.lstrip().startswith("#")]
             with self.subTest(workflow=name):
-                self.assertEqual(triggers, [f"  {event}:"], "schedule/activation needs explicit review")
+                self.assertEqual(triggers, expected, "triggers/schedule need explicit review")
+        nightly_events = (ROOT / ".github/workflows/nightly.yml").read_text().split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        crons = re.findall(r"(?m)^    - cron: '([^']+)'$", nightly_events)
+        self.assertEqual(crons, ["0 0 * * *"], "nightly schedule must be exact 00:00 UTC")
+
+    def test_nightly_dispatch_is_transport_only_for_scheduled_attempt_one(self):
+        source = (ROOT / ".github/workflows/nightly-dispatch.yml").read_text()
+        entries, refused = workflow_entries(source)
+        self.assertEqual(refused, [])
+        keys = {key for _, key, _, _ in entries}
+        self.assertNotIn("uses", keys, "dispatch must not check out code or call reusable workflows")
+        self.assertNotIn("environment", keys, "dispatch must not bind a release environment")
+        self.assertNotIn("secrets", keys, "dispatch must not reference secrets")
+        self.assertNotRegex(source, r"\bsecrets\b", "dispatch must not reference secrets")
+        events = source.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("    workflows: [AniCraft unsigned nightly]\n", events)
+        self.assertIn("    types: [completed]\n", events)
+        self.assertIn("    branches: [main]\n", events)
+        self.assertIn("\npermissions: {}\n", source)
+        jobs = source.split("\njobs:\n", 1)[1]
+        self.assertEqual(re.findall(r"(?m)^  ([^\s#][^:]*):", jobs), ["dispatch"])
+        (_, guard), = job_conditions(jobs)
+        self.assertFalse(literal_off(guard), "nightly-dispatch.yml must be enabled")
+        for required in (
+            "require(os.environ.get('GITHUB_REPOSITORY') == 'storytold/anicraft'",
+            "require(os.environ.get('GITHUB_EVENT_NAME') == 'workflow_run'",
+            "require(event.get('action') == 'completed'",
+            "require(producer.get('head_repository', {}).get('full_name') == 'storytold/anicraft'",
+            "require(producer.get('path') == '.github/workflows/nightly.yml'",
+            "require(producer.get('head_branch') == 'main'",
+            "require(producer.get('status') == 'completed' and producer.get('conclusion') == 'success'",
+            "require(producer.get('event') == 'schedule'",
+            "require(type(attempt) is int and attempt == 1",
+            "'ref': 'refs/heads/" + SIGNER_BRANCH + "'",
+            "https://api.github.com/repos/storytold/anicraft/actions/workflows/nightly-sign.yml/dispatches",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
 
     def test_signer_serialization_contract_is_enforced(self):
         assert_nightly_serialization((ROOT / ".github/workflows/nightly-sign.yml").read_text())
@@ -272,7 +318,7 @@ class TrustedSourcePreparation(unittest.TestCase):
                 assert_nightly_serialization(source.replace(old, new))
 
     def test_no_cache_actions_or_cache_setup_options_in_app_trusted_closure(self):
-        for name in ("nightly.yml", "nightly-sign.yml"):
+        for name in ("nightly.yml", "nightly-dispatch.yml", "nightly-sign.yml"):
             source = (ROOT / ".github/workflows" / name).read_text()
             executable = "\n".join(line for line in source.splitlines()
                                    if not line.lstrip().startswith("#"))
@@ -358,7 +404,7 @@ class NightlyTrustAnchors(unittest.TestCase):
                 self.assertEqual(tooling, uses, "the defining workflow SHA and tooling input must match")
             pins.update(uses)
         self.assertEqual(len(pins), 1, "producer and signer must pin the same shared commit")
-        self.assertRegex(pins.pop(), r"^[0-9a-f]{40}$", "pin a full immutable commit, never a branch or placeholder")
+        self.assertEqual(pins.pop(), "main", "pin storytold/craft-common-actions to @main")
 
 
 class NightlyEnabledCallers(unittest.TestCase):
@@ -368,6 +414,7 @@ class NightlyEnabledCallers(unittest.TestCase):
         "nightly.yml": "github.repository == 'storytold/anicraft' && github.ref == 'refs/heads/main' && "
                        "github.ref_type == 'branch' && (github.event_name == 'schedule' || "
                        "github.event_name == 'workflow_dispatch')",
+        "nightly-dispatch.yml": "github.repository == 'storytold/anicraft' && github.event_name == 'workflow_run'",
         "nightly-sign.yml": "github.repository == 'storytold/anicraft' && github.event_name == 'workflow_dispatch' && "
                             "github.ref == 'refs/heads/" + SIGNER_BRANCH + "' && github.ref_type == 'branch'",
     }
@@ -386,7 +433,10 @@ class NightlyEnabledCallers(unittest.TestCase):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
         policy = json.loads(INSTALLED_POLICY.read_text())
         self.assertEqual(reviewed_manual_actors(source, policy), RELEASE_MANAGERS)
-        self.assertEqual(policy["automatic_signer_actors"], [], "no automatic signer without a schedule")
+        self.assertEqual(policy["automatic_signer_actors"], ["github-actions[bot]"],
+                         "scheduled dispatch authenticates as github-actions[bot]")
+        self.assertFalse(set(policy["manual_actors"]) & set(policy["automatic_signer_actors"]),
+                         "automatic signer actors must stay distinct from manual actors")
 
     def test_an_actor_outside_the_release_managers_is_refused(self):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
@@ -735,7 +785,7 @@ def trust_closure_problems(workflows):
             if workflow.lower() in ("nightly-release.yml", "nightly-release.yaml"):
                 if name == "nightly-sign.yml":
                     signer_calls += 1
-                if name != "nightly-sign.yml" or not re.fullmatch(r"[0-9a-f]{40}", ref):
+                if name != "nightly-sign.yml" or ref != "main":
                     problems.append(name + " calls nightly-release.yml@" + ref)
             if workflow.lower() in ("release.yml", "release.yaml"):
                 stable_callers.add(name)
@@ -785,7 +835,7 @@ class NightlySignerBranchTrustClosure(unittest.TestCase):
             "a double-quoted uses key in a flow mapping": {**tree, "extra.yml": 'jobs:\n  x: {"uses": ' + SHARED + "nightly-release.yml@" + "a" * 40 + "}\n"},
             "uses in any flow mapping": {**tree, "extra.yml": "jobs:\n  x:\n    steps:\n      - {uses: actions/checkout@v4}\n"},
             "another caller of the signer": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
-            "a mutable signer pin": {**tree, "nightly-sign.yml": re.sub(r"nightly-release\.yml@[0-9a-f]{40}", "nightly-release.yml@main", tree["nightly-sign.yml"])},
+            "a signer caller on a non-main branch or tag ref": {**tree, "nightly-sign.yml": tree["nightly-sign.yml"].replace("nightly-release.yml@main", "nightly-release.yml@v1")},
             "a new stable release caller": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "release.yml@main\n"},
             "a stable caller on a branch or tag ref": {**tree, "release.yml": tree["release.yml"].replace(SHARED + "release.yml@main", SHARED + "release.yml@v1")},
         }

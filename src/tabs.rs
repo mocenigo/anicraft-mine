@@ -17,11 +17,11 @@ use crate::app::{App, Drag, LibraryItem, StageView};
 use crate::autosave::DocSaver;
 use crate::platform;
 use crate::theme::{self, T, Type, font};
-use anicraft_engine::Session;
+use anicraft_engine::{Session, StateId};
 use anicraft_engine::doc::{Document, ElementId, LayerId};
 use egui::{Id, Rect, Sense, Stroke, StrokeKind, Role, pos2, vec2};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The most documents open at once: each keeps its undo history in memory and its own autosave
@@ -136,6 +136,8 @@ pub struct CloseFlow {
     saving: bool,
     /// The tab whose save was started (its Save As may still be asking for a name).
     asked: Option<u64>,
+    /// The document versions explicitly discarded during this quit.
+    discarded: HashMap<u64, StateId>,
 }
 
 /// What the close question was answered with.
@@ -201,6 +203,10 @@ impl Tabs {
     pub fn asking(&self) -> bool {
         self.closing.as_ref().is_some_and(|f| !f.saving)
     }
+
+    pub fn quitting(&self) -> bool {
+        self.closing.as_ref().is_some_and(|f| f.quit)
+    }
 }
 
 /// A document's name on its tab: the file's, the Animate file's it was imported from (ADR 0009),
@@ -256,9 +262,12 @@ pub fn any_dirty(app: &App) -> bool {
     (0..app.tabs.len()).any(|i| session(app, i).is_some_and(Session::is_dirty))
 }
 
-/// The tabs with unsaved changes, in the bar's order.
-fn dirty_ids(app: &App) -> Vec<u64> {
-    infos(app).into_iter().filter(|t| t.dirty).map(|t| t.id).collect()
+/// The tabs with unsaved changes that still need a decision, in the bar's order.
+fn dirty_ids(app: &App, discarded: &HashMap<u64, StateId>) -> Vec<u64> {
+    app.tabs.slots.iter().enumerate().filter_map(|(i, slot)| {
+        let s = session(app, i)?;
+        (s.is_dirty() && discarded.get(&slot.id) != Some(&s.state)).then_some(slot.id)
+    }).collect()
 }
 
 /// The recovery sessions of the open documents (they are not "left behind").
@@ -307,6 +316,7 @@ fn settle(app: &mut App) {
         app.s.end_gesture();
     }
     app.drag = Drag::None;
+    app.lasso.clear();
     app.tl_drag = crate::timeline::TlDrag::None;
     app.tl_layer_drag = None;
     app.me_drag = None;
@@ -322,10 +332,11 @@ fn settle(app: &mut App) {
     app.raw_points = Value::Null;
     app.raw_touched.clear();
     app.raw_with.clear();
-    // Windows that edit one keyframe or layer of this document.
+    // Windows and dialogs that target this document.
     app.envelope = None;
     app.ease = None;
     app.layer_props = None;
+    app.new_symbol = None;
     app.aids_dialogs = Default::default();
     // The History panel's picks and Save As Command number this document's undo steps: in
     // another document the same numbers are other steps.
@@ -336,7 +347,9 @@ fn settle(app: &mut App) {
 /// The document in `app` is another one from here on: nothing drawn for the last one is kept
 /// (ADR 0112: a document that isn't shown holds no render caches).
 fn arrived(app: &mut App) {
+    app.new_symbol = None;
     app.stage_cache.forget_document();
+    app.array_panel.discard_draft();
     app.last_revision = 0;
     app.heard = None;
     app.tl_heard = None;
@@ -352,6 +365,9 @@ pub fn activate(app: &mut App, to: usize) -> bool {
         return true;
     }
     if to >= app.tabs.len() {
+        return false;
+    }
+    if crate::array_panel::blocked(app) {
         return false;
     }
     if let Some(why) = busy(app) {
@@ -417,6 +433,10 @@ fn already_open(app: &App, id: &str, params: &Value) -> Option<usize> {
         return None;
     }
     let path = match id {
+        // In a browser an opened file is one just picked or dropped, known only by its name:
+        // a second file may share it (a backup from another folder), and even the same file
+        // may have changed on disk since. It always opens, in a tab of its own.
+        "file.open" if platform::WEB => return None,
         "file.open" => PathBuf::from(params.get("path")?.as_str()?),
         "file.open_recent" => match (params.get("index").and_then(Value::as_u64), params.get("path").and_then(Value::as_str)) {
             (Some(i), _) => app.s.recent.entries().get(usize::try_from(i).ok()?)?.path.clone(),
@@ -449,6 +469,9 @@ fn gives_way(app: &App) -> bool {
 /// When the command fails, the tab made for it goes again and the document that was shown is
 /// back.
 pub fn open(app: &mut App, id: &str, params: Value) -> Option<Value> {
+    if crate::array_panel::blocked(app) {
+        return None;
+    }
     if let Some(i) = already_open(app, id, &params) {
         if activate(app, i) {
             app.start = None;
@@ -556,11 +579,11 @@ fn close_now(app: &mut App, id: u64) -> bool {
 /// File › Close, a tab's × or middle click: closes these tabs, asking about each one that has
 /// unsaved changes (ADR 0004).
 pub fn close(app: &mut App, ids: Vec<u64>) {
-    if app.tabs.closing.is_some() || ids.is_empty() {
+    if app.tabs.closing.is_some() || ids.is_empty() || crate::array_panel::blocked(app) {
         return;
     }
     app.playing = false;
-    app.tabs.closing = Some(CloseFlow { ids, quit: false, saving: false, asked: None });
+    app.tabs.closing = Some(CloseFlow { ids, quit: false, saving: false, asked: None, discarded: HashMap::new() });
 }
 
 /// The shown tab, the others, or all of them.
@@ -579,13 +602,18 @@ pub fn close_all(app: &mut App) {
     close(app, ids);
 }
 
-/// The window is closing with unsaved changes somewhere: one question for all of them.
+/// Request application exit. Resolve an Array preview before checking document changes.
 pub fn quit(app: &mut App) {
-    if app.tabs.closing.as_ref().is_some_and(|f| f.quit) {
+    if app.allow_close || app.tabs.quitting() {
+        return;
+    }
+    if app.s.array_preview_active() {
+        app.array_quit_pending = true;
         return;
     }
     app.playing = false;
-    app.tabs.closing = Some(CloseFlow { ids: dirty_ids(app), quit: true, saving: false, asked: None });
+    // A shortcut or menu item can request quit before later edits in the same pass.
+    app.tabs.closing = Some(CloseFlow { ids: Vec::new(), quit: true, saving: false, asked: None, discarded: HashMap::new() });
 }
 
 /// The names of the documents the close question is about.
@@ -606,8 +634,11 @@ pub fn answer(app: &mut App, a: Answer) {
             app.tabs.closing = Some(flow);
         }
         Answer::Discard if flow.quit => {
-            // Nothing is saved: the window goes (see `tick`).
-            flow.ids.clear();
+            // Discard only the versions covered by this question. Later edits still need a decision.
+            flow.discarded.extend(flow.ids.drain(..).filter_map(|id| {
+                let s = session(app, app.tabs.index_of(id)?)?;
+                s.is_dirty().then_some((id, s.state))
+            }));
             app.tabs.closing = Some(flow);
         }
         Answer::Discard => {
@@ -636,7 +667,27 @@ fn save_shown(app: &mut App) {
 /// dealt with, the window closes.
 pub fn tick(app: &mut App, ctx: &egui::Context) {
     let Some(mut flow) = app.tabs.closing.take() else { return };
+    if flow.quit {
+        if app.allow_close {
+            return;
+        }
+        if app.s.array_preview_active() {
+            app.array_quit_pending = true;
+            ctx.request_repaint();
+            return;
+        }
+        crate::ink::flush(app);
+    }
     loop {
+        if flow.quit && (!flow.saving || flow.ids.is_empty()) {
+            let ids = dirty_ids(app, &flow.discarded);
+            if ids != flow.ids {
+                flow.ids = ids;
+                flow.saving = false;
+                flow.asked = None;
+                ctx.request_repaint();
+            }
+        }
         let Some(&id) = flow.ids.first() else {
             if flow.quit {
                 app.allow_close = true;
@@ -669,6 +720,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
         if flow.asked != Some(id) {
             flow.asked = Some(id);
             save_shown(app);
+            ctx.request_repaint();
             continue;
         }
         if app.prompt.is_some() || app.confirm.is_some() || app.file_dialog_open() {

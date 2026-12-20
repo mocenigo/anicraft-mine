@@ -93,11 +93,8 @@ pub fn sync(app: &mut App, pointer_down: bool) -> bool {
             changed = true;
         }
     }
-    if changed
-        && app.shot.is_none()
-        && let Err(e) = app.prefs.save()
-    {
-        app.status_err(tr!("Could not save preferences: {e}", e = e));
+    if changed {
+        app.save_prefs();
     }
     changed
 }
@@ -219,8 +216,10 @@ pub fn resize(app: &mut App, larger: bool) {
             app.status_ok(tr!("Brush size {size} px", size = size));
         }
         Tool::Eraser => {
-            app.eraser.size = step_size(app.eraser.size, larger);
-            app.status_ok(tr!("Eraser size {size} px", size = app.eraser.size));
+            let size = if app.eraser.match_brush { &mut app.brush.size } else { &mut app.eraser.size };
+            *size = step_size(*size, larger);
+            let size = *size;
+            app.status_ok(tr!("Eraser size {size} px", size = size));
         }
         // Painting weights (ADR 0090).
         Tool::Bind if app.bind.paint => {
@@ -231,14 +230,18 @@ pub fn resize(app: &mut App, larger: bool) {
     }
 }
 
-/// The pen's pressure this frame, when a tablet reports it (egui gives it with touch events).
+/// Prefer pressure from a touch event; otherwise read the native tablet adapter's pen force.
+/// When the adapter supplies Windows Ink force, it removes the pen's synthetic touch events.
 pub fn frame_pressure(ctx: &egui::Context) -> Option<f32> {
-    ctx.input(|i| {
+    let touch = ctx.input(|i| {
         i.raw.events.iter().rev().find_map(|e| match e {
             egui::Event::Touch { force: Some(f), .. } if f.is_finite() => Some(f.clamp(0.0, 1.0)),
             _ => None,
         })
-    })
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let touch = touch.or_else(|| craft_tablet::egui::pen_force(ctx));
+    touch
 }
 
 /// The pen's tilt this frame, when the toolkit reports it (ADR 0093). egui 0.36's pointer and

@@ -228,6 +228,15 @@ impl Easing {
     pub const PRESETS: [(&'static str, Easing); 2] = [("Linear", Easing::Linear), ("Smooth (bezier)", Easing::CubicBezier(0.25, 0.1, 0.25, 1.0))];
     pub const LINEAR_LABEL: &'static str = "Linear";
 
+    /// The classic ease an Animate file's tween `acceleration` (−100..=100) stands for, as the
+    /// XFL and legacy FLA importers read it. The file's sign is the other way round from
+    /// [`Easing::Classic`]'s: a positive value starts slowly and speeds up, as Flash 8's own
+    /// exported frames show, so it becomes a negative strength here. 0 is linear.
+    pub fn from_flash_acceleration(acceleration: f32) -> Easing {
+        let a = acceleration.clamp(-100.0, 100.0);
+        if a == 0.0 || !a.is_finite() { Easing::Linear } else { Easing::Classic(-a) }
+    }
+
     /// The named ease of `family` easing `dir`.
     pub fn preset(family: EaseFamily, dir: EaseDir) -> Easing {
         use EaseDir::*;
@@ -375,6 +384,24 @@ impl Easing {
         })
     }
 
+    /// The ease that plays this one backwards: `1 − self(1 − t)`, what a tween needs when its
+    /// two keyframes change places (Reverse Frames, ADR 0140). Exact for every ease but a
+    /// plug-in's sampled one, which becomes the custom curve through its samples.
+    pub fn reversed(&self) -> Easing {
+        match self {
+            Easing::Linear => Easing::Linear,
+            Easing::Classic(s) => Easing::Classic(-s),
+            Easing::CubicBezier(x1, y1, x2, y2) => Easing::CubicBezier(1.0 - x2, 1.0 - y2, 1.0 - x1, 1.0 - y1),
+            Easing::Custom(c) => Easing::Custom(Arc::new(c.reversed())),
+            Easing::Sampled(s) => Easing::Custom(Arc::new(s.to_polyline().reversed())),
+            named => match named.family() {
+                Some((f, EaseDir::In)) => Easing::preset(f, EaseDir::Out),
+                Some((f, EaseDir::Out)) => Easing::preset(f, EaseDir::In),
+                _ => named.clone(),
+            },
+        }
+    }
+
     pub fn apply(&self, t: f32) -> f32 {
         let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
         match self {
@@ -387,6 +414,8 @@ impl Easing {
             Easing::CubicBezier(x1, y1, x2, y2) => cubic_bezier(t, *x1, *y1, *x2, *y2),
             Easing::Custom(c) => c.apply(t),
             Easing::Sampled(s) => s.apply(t),
+            // Return exact endpoints even when a named polynomial accumulates rounding error.
+            _ if t == 0.0 || t == 1.0 => t,
             named => match named.family() {
                 Some((f, d)) => eval_named(f, d, f64::from(t)) as f32,
                 None => t,
@@ -853,6 +882,12 @@ impl CustomEase {
         }
         c.clamp_handles();
         Some(c)
+    }
+
+    /// The curve played backwards: turned half a turn about (½, ½).
+    pub fn reversed(&self) -> CustomEase {
+        let flat: Vec<Vec2> = self.to_flat().into_iter().rev().map(|p| Vec2::new(1.0 - p.x, 1.0 - p.y)).collect();
+        CustomEase::from_flat(&flat).unwrap_or_else(CustomEase::linear)
     }
 
     /// The flat list of absolute points XFL writes (`[p0, c1, c2, p1, …]`).

@@ -49,16 +49,30 @@ fn mcp_answers_on_stdout_inside_its_roots() {
     assert!(out.lines().all(|l| serde_json::from_str::<Value>(l).is_ok()), "stdout holds JSON-RPC only: {out}");
 }
 
+/// The binary with the suite's AI-MCP flag `on` or off and the launcher's app list, the settings
+/// folder and the home folder in `dir`, so nothing on this computer decides.
+fn isolated(dir: &std::path::Path, on: bool) -> Command {
+    let mut c = binary();
+    c.env("CRAFT_FLAGS", if on { "AI-MCP" } else { "-AI-MCP" }).env("CRAFT_MCP_DIR", dir.join("mcp"));
+    c.env("APPDATA", dir).env("XDG_CONFIG_HOME", dir).env("HOME", dir);
+    c
+}
+
 /// AGENTS.md rule 18: `mcp` refuses to start without both roots, bridge or not, with the usage
-/// exit code, before it opens anything; a root that is not a folder stops the start too.
+/// exit code, before it opens anything; a root that is not a folder stops the start too. Only
+/// plain `mcp` with AI agents on goes without them (below).
 #[test]
 fn mcp_refuses_to_start_without_both_automation_roots() {
     let dir = workdir("mcp-roots");
     let (work, file) = (dir.to_str().unwrap().to_owned(), dir.join("f.json"));
     std::fs::write(&file, "{}").unwrap();
     let file = file.to_str().unwrap();
+    // Without the AI-MCP flag, plain `mcp` needs them as ever.
+    let got = isolated(&dir, false).arg("mcp").stdin(Stdio::null()).output().unwrap();
+    assert_eq!((got.status.code(), got.stdout.len()), (Some(2), 0), "{}", String::from_utf8_lossy(&got.stderr));
+    assert!(String::from_utf8_lossy(&got.stderr).contains("--automation-"));
     for argv in [
-        vec!["mcp"],
+        vec!["mcp", "--headless"],
         vec!["mcp", "--sample"],
         vec!["mcp", "no-such-file.anicraft"],
         vec!["mcp", "--bridge", "9878"],
@@ -134,6 +148,7 @@ fn serve_with_roots_refuses_a_write_outside_them() {
 }
 
 /// `mcp --bridge` starts without the app and answers on stdout; a call says how to start it.
+/// stderr says once that `--bridge` is deprecated, and nothing else.
 #[test]
 fn the_bridge_answers_without_the_app() {
     let dir = workdir("bridge-down");
@@ -142,7 +157,75 @@ fn the_bridge_answers_without_the_app() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
     let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}\n";
     let (code, out, err) = talk(&["mcp", "--bridge", &port, "--automation-read-root", root, "--automation-write-root", root], init);
-    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(code, 0, "{out}");
+    assert!(err.lines().count() == 1 && err.contains("deprecated"), "{err}");
     let reply: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     assert_eq!(reply["id"], 1, "{out}");
+}
+
+/// What the launcher's gateway runs: plain `mcp`, no roots. With AI agents on but the switch not
+/// naming AniCraft it starts and works on a document of its own, which may open and save no file;
+/// `--headless` still needs both roots.
+#[test]
+fn plain_mcp_with_ai_agents_on_starts_without_roots_and_touches_no_file() {
+    let dir = workdir("mcp-gateway");
+    let target = dir.join("out.anicraft");
+    let requests = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "anicraft_run", "arguments": {"command": "draw.rect", "params": {"x": 1, "y": 1, "w": 9, "h": 9}}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "anicraft_run", "arguments": {"command": "file.save_as", "params": {"path": target, "confirm": true}}}}),
+    ];
+    let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
+    let mut child = isolated(&dir, true).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let got = child.wait_with_output().unwrap();
+    let out = String::from_utf8(got.stdout).unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", String::from_utf8_lossy(&got.stderr));
+    let replies: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(replies.len(), 3, "{out}");
+    assert_eq!(replies[1]["result"]["isError"], false, "{out}");
+    assert_eq!(replies[2]["result"]["isError"], true, "saved without a root: {out}");
+    assert!(!target.exists());
+    let got = isolated(&dir, true).args(["mcp", "--headless"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(got.status.code(), Some(2), "{}", String::from_utf8_lossy(&got.stderr));
+}
+
+/// AniCraft's settings folder for a binary run with [`isolated`] in `dir`.
+fn settings_dir(dir: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        dir.join("AniCraft")
+    } else if cfg!(target_os = "macos") {
+        dir.join("Library").join("Application Support").join("AniCraft")
+    } else {
+        dir.join("anicraft")
+    }
+}
+
+/// Without the AI-MCP flag, Let AI agents use this window saved on in AniCraft lets plain `mcp` start
+/// without roots and serve the open window: with AniCraft closed (and the closed-app choice
+/// "say so") a call says AniCraft isn't running, rather than the start being refused.
+#[test]
+fn plain_mcp_without_the_flag_serves_the_window_once_agents_are_on_in_anicraft() {
+    let dir = workdir("mcp-own-consent");
+    let settings = settings_dir(&dir);
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("agents.json"), r#"{"connectAgents": true, "whenAppClosed": "error"}"#).unwrap();
+    let requests = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "anicraft_document", "arguments": {}}}),
+    ];
+    let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
+    let mut child = isolated(&dir, false).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let got = child.wait_with_output().unwrap();
+    let out = String::from_utf8(got.stdout).unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", String::from_utf8_lossy(&got.stderr));
+    let replies: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let call = replies.iter().find(|r| r["id"] == 2).cloned().unwrap_or_default();
+    assert_eq!(call["result"]["isError"], true, "{out}");
+    assert!(call["result"]["content"][0]["text"].as_str().is_some_and(|t| t.contains("isn't running")), "{out}");
+    // Turned off again, plain `mcp` needs both roots as before.
+    std::fs::write(settings.join("agents.json"), r#"{"connectAgents": false}"#).unwrap();
+    let got = isolated(&dir, false).arg("mcp").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(got.status.code(), Some(2), "{}", String::from_utf8_lossy(&got.stderr));
 }

@@ -16,6 +16,11 @@ use std::sync::OnceLock;
 pub enum Icon {
     Select,
     Subselect,
+    Lasso,
+    PolygonLasso,
+    MagicWand,
+    RectPrimitive,
+    OvalPrimitive,
     Transform,
     Pen,
     Pencil,
@@ -84,6 +89,9 @@ pub enum Icon {
     InsertKeyframe,
     InsertBlankKeyframe,
     ClipStage,
+    ArrayHandles,
+    Spiral,
+    Flip,
     Plus,
     Trash,
     Copy,
@@ -95,11 +103,18 @@ pub enum Icon {
     PanelHistory,
     PanelOutput,
     PanelActions,
+    PanelFramePicker,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 81] = [
+    pub const ALL: [Icon; 90] = [
+        Icon::PanelFramePicker,
+        Icon::Lasso,
+        Icon::PolygonLasso,
+        Icon::MagicWand,
+        Icon::RectPrimitive,
+        Icon::OvalPrimitive,
         Icon::PanelProperties,
         Icon::PanelSwatches,
         Icon::PanelLibrary,
@@ -113,6 +128,9 @@ impl Icon {
         Icon::Copy,
         Icon::Ellipsis,
         Icon::ClipStage,
+        Icon::ArrayHandles,
+        Icon::Spiral,
+        Icon::Flip,
         Icon::InsertFrame,
         Icon::InsertKeyframe,
         Icon::InsertBlankKeyframe,
@@ -195,6 +213,16 @@ impl Icon {
             Icon::Select => ("mouse-pointer-2", false),
             // A hollow arrowhead, mirrored to point like a cursor: the subselection arrow.
             Icon::Subselect => ("navigation", true),
+            // A rope loop with its knot and tail (AniCraft original, on Lucide's grid).
+            Icon::Lasso => ("anicraft-lasso", false),
+            // A straight-sided loop with its corners marked, and a wand with sparks: the Lasso's
+            // other two modes (drawn by DadStay, outside PR #619, on Lucide's grid).
+            Icon::PolygonLasso => ("anicraft-poly-lasso", false),
+            Icon::MagicWand => ("anicraft-magic-wand", false),
+            // A rectangle with one corner rounded and its handle; an oval with a quarter cut
+            // out and its handle: shapes whose options stay editable (AniCraft originals).
+            Icon::RectPrimitive => ("anicraft-rect-primitive", false),
+            Icon::OvalPrimitive => ("anicraft-oval-primitive", false),
             Icon::Transform => ("scaling", false),
             // A stroke swelling and tapering, with a width point across it (AniCraft original).
             Icon::Width => ("anicraft-width", false),
@@ -306,11 +334,19 @@ impl Icon {
             Icon::PanelHistory => ("anicraft-panel-history", false),
             Icon::PanelOutput => ("anicraft-panel-output", false),
             Icon::PanelActions => ("anicraft-panel-actions", false),
+            Icon::ArrayHandles => ("anicraft-array-handles", false),
+            Icon::Spiral => ("anicraft-spiral", false),
+            Icon::Flip => ("anicraft-flip-x", false),
+            // The Frame Picker: a strip of frames, one ticked.
+            Icon::PanelFramePicker => ("anicraft-panel-frame-picker", false),
         }
     }
 }
 
 static FILES: &[(&str, &str)] = &[
+    ("anicraft-array-handles", include_str!("../assets/icons/anicraft-array-handles.svg")),
+    ("anicraft-spiral", include_str!("../assets/icons/anicraft-spiral.svg")),
+    ("anicraft-flip-x", include_str!("../assets/icons/anicraft-flip-x.svg")),
     ("mouse-pointer-2", include_str!("../assets/icons/mouse-pointer-2.svg")),
     ("navigation", include_str!("../assets/icons/navigation.svg")),
     ("scaling", include_str!("../assets/icons/scaling.svg")),
@@ -358,6 +394,11 @@ static FILES: &[(&str, &str)] = &[
     ("anicraft-space-h", include_str!("../assets/icons/anicraft-space-h.svg")),
     ("anicraft-space-v", include_str!("../assets/icons/anicraft-space-v.svg")),
     ("anicraft-mask", include_str!("../assets/icons/anicraft-mask.svg")),
+    ("anicraft-lasso", include_str!("../assets/icons/anicraft-lasso.svg")),
+    ("anicraft-poly-lasso", include_str!("../assets/icons/anicraft-poly-lasso.svg")),
+    ("anicraft-magic-wand", include_str!("../assets/icons/anicraft-magic-wand.svg")),
+    ("anicraft-rect-primitive", include_str!("../assets/icons/anicraft-rect-primitive.svg")),
+    ("anicraft-oval-primitive", include_str!("../assets/icons/anicraft-oval-primitive.svg")),
     ("anicraft-width", include_str!("../assets/icons/anicraft-width.svg")),
     ("anicraft-gradient-transform", include_str!("../assets/icons/anicraft-gradient-transform.svg")),
     ("anicraft-brush", include_str!("../assets/icons/anicraft-brush.svg")),
@@ -390,6 +431,7 @@ static FILES: &[(&str, &str)] = &[
     ("anicraft-panel-history", include_str!("../assets/icons/anicraft-panel-history.svg")),
     ("anicraft-panel-output", include_str!("../assets/icons/anicraft-panel-output.svg")),
     ("anicraft-panel-actions", include_str!("../assets/icons/anicraft-panel-actions.svg")),
+    ("anicraft-panel-frame-picker", include_str!("../assets/icons/anicraft-panel-frame-picker.svg")),
 ];
 
 /// The value of attribute `name` in an element's tag text.

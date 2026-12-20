@@ -40,3 +40,10 @@ People who have contributed to AniCraft. The repository starts from one initial 
 * ViktorBystrov72: stage zoom measured in device pixels, Hide Edges, fitting the stage to an imported SVG, and the fitted zoom kept when the zoom field loses focus (#590, #588, #587, #633).
 * Neel Patel (N-NeelPatel): Convert Lines to Fills in a shape's properties (#562).
 * rcoenen: an imported Animate file that keeps its name, and the macOS crash on closing the window, with the move to egui 0.37 (#596, #594).
+* Yusuf Mantam (YusufMntm): the Lasso tool, Smooth, Straighten and Optimize Curves, curve handles pulled out with Alt, Create Object, the question before a motion tween makes a symbol, New Symbol, Fill alpha in Properties, shapes drawn from the centre, Alt-rotate about the opposite corner, saving a brush from Properties, the Eraser sharing the Brush's tip, View Only the Active Layer with folders, and the gradient stop fix (#624, #623, #622, #621, #618, #668, #650, #651, #635, #641, #666, #667, #634).
+* Ap3pp3rs94: Alt-drag a copy with Free Transform (#652).
+* Will Makes (WillMakes): `camera.set` saying which keyframe it edited (#674).
+* rcoenen: eased tweens from Animate files that ease the way Flash draws them, and a genuine Flash 8 file as a test fixture (#663, #661).
+* DadStay: Previous Keyframe and Next Keyframe, and the icons and keys of the Lasso's Polygon and Magic Wand modes (from #619).
+* DadStay: Previous Keyframe and Next Keyframe; the first attempt at Reverse Frames, Distribute to Keyframes, Convert to Frame-by-Frame, a sound's in and out points and Split Audio, and the fields those points are kept in (from #619).
+* DadStay: Previous Keyframe and Next Keyframe, and the first versions of the Frame Picker panel and of effects on a layer and a keyframe that ours were rebuilt from (from #619).

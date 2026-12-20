@@ -25,6 +25,10 @@ use anicraft_engine::cmds_raw::Grab;
 use egui::{Color32, CursorIcon, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
+mod filtered_array;
+#[cfg(test)]
+mod playback_tile_tests;
+
 /// Frames rendered ahead of the playhead during playback.
 const LOOKAHEAD: u32 = 12;
 /// In Auto mode, edits render on the UI thread when the visible tiles last took at most this
@@ -42,6 +46,7 @@ const INLINE_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 /// A finished tile on the GPU.
 struct TileTex {
     key: u64,
+    frame: u32,
     /// The picture set it is of (a document state at a zoom, ADR 0132).
     set: u64,
     /// Stage-space rectangle `[x0, y0, x1, y1]` this tile covers.
@@ -51,6 +56,31 @@ struct TileTex {
     tex: TileImage,
     used: u64,
     opaque: bool,
+    array: bool,
+}
+
+#[derive(PartialEq)]
+struct PlaybackView {
+    state: anicraft_engine::StateId,
+    scene: usize,
+    raster: u64,
+    scale: f32,
+    viewport: [f32; 4],
+    camera: bool,
+    pasteboard: bool,
+    grid_under: bool,
+}
+
+struct Playback {
+    view: PlaybackView,
+    /// The frame still being filled while the playhead advances.
+    pending: Option<u32>,
+    presented: Option<PresentedFrame>,
+}
+
+struct PresentedFrame {
+    frame: u32,
+    keys: Vec<u64>,
 }
 
 /// A tile's texture: uploaded from the CPU's bytes, or drawn there by the GPU stage (ADR 0029).
@@ -85,6 +115,7 @@ pub struct Cache {
     pub shown_state: Option<anicraft_engine::StateId>,
     /// Movie frame of the picture on screen (playing or scrubbing makes it differ).
     shown_frame: Option<u32>,
+    playback: Option<Playback>,
     /// The device scale the stage was laid out at last frame: while it differs from this
     /// frame's the zoom is still changing, and no tiles are asked for.
     last_scale: Option<f32>,
@@ -94,11 +125,18 @@ pub struct Cache {
     pub drawn_by: Option<(bool, Option<String>)>,
     /// The selection pattern's texture and the colour it was made in (`selection_pattern`).
     pattern: Option<(Color32, egui::TextureHandle)>,
+    array_tiles: Option<crate::array_gizmo::TileBounds>,
+    filtered_array: filtered_array::Cache,
+    #[cfg(test)]
+    pub(crate) disable_filtered_array: bool,
 }
 
 impl Default for Cache {
     fn default() -> Self {
-        Cache { tiles: Vec::new(), tick: 0, ms: 0.0, ready: (0, 0), canvas: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), canvas_pixels_per_point: 1.0, laid_out: false, service: None, shown_state: None, shown_frame: None, last_scale: None, gpu: Default::default(), drawn_by: None, pattern: None }
+        Cache { tiles: Vec::new(), tick: 0, ms: 0.0, ready: (0, 0), canvas: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), canvas_pixels_per_point: 1.0, laid_out: false, service: None, shown_state: None, shown_frame: None, playback: None, last_scale: None, gpu: Default::default(), drawn_by: None, pattern: None, array_tiles: None, filtered_array: Default::default(),
+            #[cfg(test)]
+            disable_filtered_array: false,
+        }
     }
 }
 
@@ -117,8 +155,11 @@ impl Cache {
     /// memory.
     pub fn forget_document(&mut self) {
         self.tiles.clear();
+        self.array_tiles = None;
+        self.filtered_array = Default::default();
         self.shown_state = None;
         self.shown_frame = None;
+        self.playback = None;
         self.last_scale = None;
         self.ready = (0, 0);
         if let Some(s) = &self.service {
@@ -144,7 +185,13 @@ impl Cache {
         }
     }
 
-    fn upload(&mut self, ctx: &egui::Context, img: &FrameImage, spec: &TileSpec, keep: &[u64]) -> Option<String> {
+    #[cfg(test)]
+    pub(crate) fn filtered_array_warmed(&self) -> bool { self.filtered_array.warmed() }
+
+    #[cfg(test)]
+    pub(crate) fn filtered_array_presented(&self) -> Option<anicraft_engine::StateId> { self.filtered_array.presented }
+
+    fn upload(&mut self, ctx: &egui::Context, img: &FrameImage, spec: &TileSpec, keep: &[u64], array: bool) -> Option<String> {
         if let Some(e) = &img.error {
             return Some(e.clone());
         }
@@ -164,7 +211,7 @@ impl Cache {
             }
         };
         self.tick += 1;
-        self.tiles.push(TileTex { key: img.key, set: img.set, rect: spec.rect, scale: spec.view.transform.m[0], tex, used: self.tick, opaque: spec.opaque() });
+        self.tiles.push(TileTex { key: img.key, frame: img.frame, set: img.set, rect: spec.rect, scale: spec.view.transform.m[0], tex, used: self.tick, opaque: spec.opaque(), array });
         // Evict least recently used tiles that are not on screen.
         while self.tiles.len() > MAX_TILE_TEXTURES {
             let victim = self.tiles.iter().enumerate().filter(|(_, t)| !keep.contains(&t.key)).min_by_key(|(_, t)| t.used).map(|(i, _)| i);
@@ -277,6 +324,9 @@ fn note_left_out(app: &mut App) {
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    let array_active = app.s.array_preview_active();
+    #[cfg(test)]
+    { app.stage_cache.filtered_array.presented = None; }
     // View › Rulers along the top and the left (ADR 0076); the stage view in what is left.
     let (canvas, bars) = crate::rulers::layout(app, ui.max_rect());
     let now = ui.input(|i| i.time);
@@ -291,7 +341,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // While a colour picker popup is open the stage is its eyedropper (ADR 0109): a click
     // picks the colour there instead of using the tool, so the tools get no presses.
     let picker = crate::colour::picking(ui.ctx());
-    let resp = ui.allocate_rect(canvas, if picker.is_some() { Sense::hover() } else { Sense::click_and_drag() });
+    let tool_menu = app.tool_flyout.blocks_stage(ui.ctx());
+    let resp = ui.allocate_rect(canvas, if array_active || picker.is_some() || tool_menu { Sense::hover() } else { Sense::click_and_drag() });
     // The drawing surface: Ctrl+F6 lands here, and screen readers hear the tool in hand.
     crate::a11y::anchor(ui, crate::a11y::Region::Stage, canvas, &resp);
     let show_edges = !app.s.aids.hide_edges;
@@ -323,12 +374,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // ---- camera input -------------------------------------------------------------------
-    if resp.hovered() {
+    if resp.hovered() || (array_active && resp.contains_pointer()) {
         let (zoom_delta, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
-        if let Some(p) = resp.hover_pos() {
+        if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
             if (zoom_delta - 1.0).abs() > 1e-4 {
                 app.zoom_by(canvas, p, zoom_delta, ppp);
-            } else if app.tool == Tool::Camera && scroll.y != 0.0 {
+            } else if !array_active && app.tool == Tool::Camera && scroll.y != 0.0 {
                 // With the Camera tool the wheel zooms the camera, not the view.
                 crate::camera_tool::wheel(app, scroll.y, now);
             } else if scroll != egui::Vec2::ZERO {
@@ -385,10 +436,27 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // stage space, not where it shows).
     let preview = crate::camera_tool::previewing(app);
     let cam_geo = crate::camera_tool::Geo { origin: st_origin, zoom: st_zoom, stage_rect, preview };
+    let array_projection = if array_active {
+        let stage_to_screen = Affine::translate(origin.x, origin.y).mul(&Affine::scale(zoom, zoom));
+        if preview && app.s.editing.is_empty() && app.s.timeline().camera_at(app.s.frame, &app.s.doc.stage).is_some() {
+            app.s.camera_view(app.s.layer).map(|camera| stage_to_screen.mul(&camera))
+        } else {
+            Some(stage_to_screen)
+        }
+    } else {
+        None
+    };
+    let before_gizmo = app.s.state;
+    let array_gizmo = if array_active { crate::array_gizmo::input(app, ui, canvas, array_projection) } else { None };
+    let moved_array = before_gizmo != app.s.state;
+    let array_generation = (!preview && edit_view.is_none()).then(|| app.s.array_translation_generation()).flatten();
+    let array_instances = if app.array_panel.shows_registrations() || array_generation.is_some() { app.s.selected_elements() } else { Vec::new() };
     // Library items dragged onto the stage land at the pointer (ADR 0053).
-    crate::library::stage_drop(app, ui, &resp, to_stage, preview);
-    // Files dropped from the desktop land here too (ADR 0059).
-    app.drop.stage = Some(crate::drop::StageGeo { canvas, origin, zoom, paused: preview });
+    if !array_active {
+        crate::library::stage_drop(app, ui, &resp, to_stage, preview);
+        // Files dropped from the desktop land here too (ADR 0059).
+        app.drop.stage = Some(crate::drop::StageGeo { canvas, origin, zoom, paused: preview });
+    }
 
 
     // ---- tools ----------------------------------------------------------------------------
@@ -400,7 +468,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // The Selection tool on the movie's picture: points there are the picture's (ADR 0082).
     let through = preview && !panning && app.tool == Tool::Select;
     // A drag from a ruler makes a guide (ADR 0076).
-    crate::rulers::input(app, ui, &bars, geo, preview);
+    if !array_active {
+        crate::rulers::input(app, ui, &bars, geo, preview);
+    }
     let guide_hot = if app.drag == Drag::None && !panning && !preview { pointer.and_then(|p| crate::rulers::guide_at(app, geo, p)) } else { None };
     if paused && (resp.drag_started() || resp.clicked()) {
         app.status_ok(tr!("Previewing through the camera: the Selection tool picks and moves artwork here; other tools wait. Turn off View › Preview Through Camera to draw."));
@@ -413,10 +483,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // the transformation point (ADR 0111).
     crate::xform::sync(app);
     let xf_frame = if app.tool == Tool::Transform && !multi && !preview { crate::xform::frame(app) } else { None };
-    let sel_bounds = if multi { crate::onion::selection_bounds(app) } else { bounds_arr(app.s.selection_bounds()) };
+    let sel_bounds = if array_active { None } else if multi { crate::onion::selection_bounds(app) } else { bounds_arr(app.s.selection_bounds()) };
     let sel_rect = sel_bounds.map(|b| Rect::from_min_max(to_screen(Vec2::new(b[0], b[1])), to_screen(Vec2::new(b[2], b[3]))));
     // Shape hint markers take the pointer first with the selection tools (ADR 0023).
-    let hint_tools = matches!(app.tool, Tool::Select | Tool::Transform | Tool::Subselect) && !panning && !preview;
+    let hint_tools = !array_active && matches!(app.tool, Tool::Select | Tool::Transform | Tool::Subselect) && !panning && !preview;
     let hint_marks = if hint_tools { crate::shape_hints::markers(app) } else { Vec::new() };
     let hint_at = |p: Pos2| crate::shape_hints::hit(&hint_marks, p, to_screen);
     let hint_hot = pointer.and_then(hint_at);
@@ -429,7 +499,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let now = ui.input(|i| i.time);
     // The motion path takes the pointer with the selection tools (ADR 0030): its ends and
     // handles before the object under them, the path itself only where no object is.
-    let mp_tools = matches!(app.tool, Tool::Select | Tool::Subselect) && !panning && !preview;
+    let mp_tools = !array_active && matches!(app.tool, Tool::Select | Tool::Subselect) && !panning && !preview;
     let mp_grab = |app: &App, p: Pos2| {
         let shown = crate::motion_path::shown(app)?;
         let open = app.s.hit_test(to_v(to_stage(p)), 3.0 / zoom).is_none();
@@ -442,7 +512,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let pen_hot = if app.tool == Tool::Pen && alt && !panning && !preview && app.drag == Drag::None { pointer.and_then(|p| crate::motion_path::pen_hot(app, p, xf)) } else { None };
     // The open symbol's 9-slice guides take the Selection tool's press first (ADR 0055).
     let slice_hot = if app.drag == Drag::None && !panning && !preview { pointer.and_then(|p| crate::scale_grid::hit(app, p, xf)) } else { None };
-    if resp.hovered() {
+    if resp.hovered() && !array_active {
         let icon = match app.tool {
             _ if panning => CursorIcon::Grab,
             _ if let Drag::Guide { index, .. } = app.drag => crate::rulers::cursor(app, index),
@@ -462,8 +532,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             _ if pen_hot.is_some() => CursorIcon::Copy,
             Tool::Width => crate::widthtool::cursor(app, pointer, xf),
             Tool::GradientTransform => crate::gradient_tool::cursor(app, pointer, xf),
-            Tool::Transform if matches!(app.drag, Drag::Envelope { .. }) => CursorIcon::Grabbing,
-            Tool::Transform if app.drag == Drag::None && pointer.is_some_and(|p| crate::shape_envelope::over_handle(app, xf, p)) => CursorIcon::Grab,
+            Tool::Transform if matches!(app.drag, Drag::Envelope { .. } | Drag::Distort { .. }) => CursorIcon::Grabbing,
+            Tool::Transform if app.drag == Drag::None && pointer.is_some_and(|p| crate::shape_envelope::over_handle(app, xf, p) || crate::shape_distort::over_handle(app, xf, p)) => CursorIcon::Grab,
             Tool::Transform => {
                 let zone = match app.drag {
                     Drag::Transform { kind, .. } | Drag::MultiTransform { kind, .. } => Some(kind),
@@ -487,7 +557,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     None => CursorIcon::Default,
                 }
             }
-            Tool::Rect | Tool::Oval | Tool::Star | Tool::Line | Tool::Pen | Tool::Pencil | Tool::Brush | Tool::PaintBrush | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper | Tool::Bone | Tool::Bind | Tool::Warp => CursorIcon::Crosshair,
+            Tool::Lasso | Tool::Rect | Tool::Oval | Tool::RectPrimitive | Tool::OvalPrimitive | Tool::Star | Tool::Line | Tool::Pen | Tool::Pencil | Tool::Brush | Tool::PaintBrush | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper | Tool::Bone | Tool::Bind | Tool::Warp => CursorIcon::Crosshair,
             Tool::Text => CursorIcon::Text,
             Tool::Zoom => {
                 if alt {
@@ -509,7 +579,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             rotate_cursor(&ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("stage_cursor"))), p, p - centre);
         }
     }
-    if let Some(picker) = picker {
+    if !tool_menu && let Some(picker) = picker {
         crate::erasertool::picker_dropper(app, ui, &resp, picker, pointer.map(|p| (p, to_v(to_stage(p)))), zoom);
     }
 
@@ -517,8 +587,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // Ctrl+X/C/V go back to artwork.
         app.timeline_focus = false;
     }
-    if app.tool == Tool::Pen && !panning && !paused {
-        crate::pathtools::pen_input(app, ui, &resp, xf);
+    if !array_active && app.tool == Tool::Pen && !panning && !paused {
+        crate::pathtools::pen_input(app, ui, &resp, xf, tool_menu || picker.is_some());
     }
 
     if resp.drag_started() {
@@ -550,6 +620,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // Free Transform's handles transform it all about one pivot (ADR 0051).
                 // An open envelope's handles (ADR 0080).
                 Tool::Transform if !multi && let Some(d) = crate::shape_envelope::drag_start(app, xf, press) => d,
+                // An open distortion's handles (ADR 0142).
+                Tool::Transform if !multi && let Some(d) = crate::shape_distort::drag_start(app, xf, press) => d,
                 Tool::Transform if multi && let (Some(kind), Some(bounds)) = (sel_rect.and_then(|r| xf_zone(r, press)), sel_bounds) => {
                     app.s.begin_gesture(tr_noop!("Free Transform"));
                     Drag::MultiTransform { kind, start: sp, bounds, applied: Affine::IDENTITY }
@@ -564,7 +636,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         (Some(kind), Some(frame)) => {
                             // Moving an instance's transformation point changes the document;
                             // a point held for the selection doesn't.
-                            if kind != XfKind::Pivot {
+                            if kind == XfKind::Move && alt {
+                                begin_transform_move(app, true);
+                            } else if kind != XfKind::Pivot {
                                 app.s.begin_gesture(tr_noop!("Free Transform"));
                             } else if frame.keeps {
                                 app.s.begin_gesture(tr_noop!("Move Transformation Point"));
@@ -578,7 +652,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 app.run("element.pick", json!({"x": sp.x, "y": sp.y, "add": shift}));
                                 match bounds_arr(app.s.selection_bounds()) {
                                     Some(bounds) => {
-                                        app.s.begin_gesture(tr_noop!("Free Transform"));
+                                        begin_transform_move(app, alt);
                                         app.xf.drag = Some(crate::xform::Frame::upright(bounds));
                                         Drag::Transform { kind: XfKind::Move, start: sp, bounds, applied: Affine::IDENTITY }
                                     }
@@ -589,7 +663,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         },
                     }
                 }
-                Tool::Subselect => crate::pathtools::subselect_drag_start(app, press, shift, xf),
+                Tool::Subselect => crate::pathtools::subselect_drag_start(app, press, shift, alt, xf),
+                Tool::Lasso if app.lasso_mode.freehand() => {
+                    app.lasso = vec![to_v(sp)];
+                    Drag::Lasso
+                }
+                // Polygon, Polygon Fill and the Magic Wand work by clicks (ADR 0142).
+                Tool::Lasso => Drag::None,
                 Tool::Bone => crate::bone_tool::drag_start(app, xf, press),
                 Tool::Bind => crate::bind_tool::drag_start(app, xf, press),
                 Tool::Warp => crate::warp_tool::drag_start(app, xf, press),
@@ -604,7 +684,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Tool::Eraser if !app.eraser.faucet => crate::erasertool::start(app, to_v(sp)),
                 Tool::Pen | Tool::Text | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper | Tool::Eraser => Drag::None,
                 // The press snaps to points, lines and fill edges (ADR 0045).
-                Tool::Rect | Tool::Oval | Tool::Star | Tool::Line => {
+                Tool::Rect | Tool::Oval | Tool::RectPrimitive | Tool::OvalPrimitive | Tool::Star | Tool::Line => {
                     let start = snap_draw(app, sp, zoom);
                     Drag::Shape { start, cur: start }
                 }
@@ -763,6 +843,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     crate::pathtools::move_points(app, Vec2::new(d.x, d.y), !alt);
                 }
             }
+            (Drag::PullHandle { target, anchor, moved }, Some(c)) => {
+                let (target, anchor) = (*target, *anchor);
+                let mut m = *moved;
+                let ids = crate::pathtools::pull_handle(app, target, anchor, &mut m, to_v(c), shift, xf);
+                if let Drag::PullHandle { moved, .. } = &mut app.drag {
+                    *moved = m;
+                }
+                if let Some(ids) = ids {
+                    touched(app, &ids);
+                }
+            }
             (Drag::PointMarquee { cur: m, .. } | Drag::BindMarquee { cur: m, .. }, Some(c)) => *m = c,
             (Drag::BindPaint { last }, Some(c)) => {
                 let from = *last;
@@ -787,14 +878,31 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 let d = *d;
                 crate::shape_envelope::drag_to(app, d, to_v(c));
             }
+            (d @ Drag::Distort { .. }, Some(c)) => {
+                let d = *d;
+                crate::shape_distort::drag_to(app, d, to_v(c), shift);
+            }
             (Drag::Pencil, Some(c)) => crate::pathtools::pencil_sample(app, to_v(c), xf),
             (Drag::Brush, Some(c)) => crate::brushtool::sample(app, to_v(c), pressure, xf, now),
             (Drag::Eraser, Some(c)) => crate::brushtool::sample(app, to_v(c), None, xf, now),
             (Drag::Marquee { cur: m, .. }, Some(c)) => *m = c,
+            (Drag::Lasso, Some(c)) => {
+                let p = to_v(c);
+                if app.lasso.last().is_none_or(|l| l.distance(p) * zoom >= 1.0) && app.lasso.len() < 10_000 {
+                    app.lasso.push(p);
+                }
+            }
             (Drag::Shape { start, cur: m }, Some(c)) => *m = constrain(app.tool, *start, c, shift),
             _ => {}
         }
     }
+
+    if app.drag == Drag::Lasso && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        app.lasso.clear();
+        app.drag = Drag::None;
+    }
+    // A polygon in progress: Enter closes it, Backspace takes a corner back, Esc cancels.
+    crate::lasso::keys(app, ui, shift, multi);
 
     if resp.drag_stopped() {
         match app.drag {
@@ -802,13 +910,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.drop_raw();
                 app.s.end_gesture();
             }
-            Drag::Bend { .. } | Drag::RawPoint { .. } | Drag::RawHandle { .. } => end_raw_drag(app),
-            Drag::Transform { .. } | Drag::SliceGuide { .. } | Drag::Points { .. } | Drag::Hint { .. } | Drag::MotionMove { .. } | Drag::CameraPan { .. } | Drag::CameraRotate { .. } | Drag::BonePose { .. } | Drag::ArmatureMove { .. } | Drag::WarpPin { .. } => app.s.end_gesture(),
+            Drag::Bend { .. } | Drag::RawPoint { .. } | Drag::RawHandle { .. } | Drag::PullHandle { target: crate::pathtools::PullTarget::Raw, .. } => end_raw_drag(app),
+            Drag::Transform { .. } | Drag::SliceGuide { .. } | Drag::Points { .. } | Drag::PullHandle { target: crate::pathtools::PullTarget::Object { .. }, .. } | Drag::Hint { .. } | Drag::MotionMove { .. } | Drag::CameraPan { .. } | Drag::CameraRotate { .. } | Drag::BonePose { .. } | Drag::ArmatureMove { .. } | Drag::WarpPin { .. } => app.s.end_gesture(),
             Drag::Bone { from, parent, head, cur } => crate::bone_tool::drag_end(app, xf, from, parent, head, cur),
             Drag::Guide { index, .. } => crate::rulers::drag_end(app, index, geo, ui.input(|i| i.pointer.latest_pos())),
             Drag::Width { .. } => crate::widthtool::drag_end(app),
             Drag::Gradient { .. } => crate::gradient_tool::drag_end(app),
             Drag::Envelope { .. } => crate::shape_envelope::drag_end(app),
+            Drag::Distort { .. } => crate::shape_distort::drag_end(app),
             Drag::MotionPath { .. } => crate::motion_path::drag_end(app),
             Drag::PointMarquee { start, cur } => crate::pathtools::marquee_points(app, start, cur, shift),
             Drag::BindMarquee { start, cur } => crate::bind_tool::drag_end(app, start, cur, shift, command),
@@ -824,7 +933,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // it touches (ADR 0041, #522).
                 app.run("raw.select_rect", json!({"x0": start.x, "y0": start.y, "x1": cur.x, "y1": cur.y, "add": shift}));
             }
-            Drag::Shape { start, cur } => create_shape(app, start, cur),
+            Drag::Lasso => {
+                if let Some(c) = resp.interact_pointer_pos().map(to_stage) {
+                    let p = to_v(c);
+                    if app.lasso.last().is_none_or(|l| l.distance(p) * zoom >= 1.0) && app.lasso.len() < 10_000 {
+                        app.lasso.push(p);
+                    }
+                }
+                // A point a screen pixel is far more than the cut needs: the loop is thinned to
+                // what the Pencil keeps, within half a screen pixel of what was drawn.
+                let pts = std::mem::take(&mut app.lasso);
+                let pts = anicraft_engine::geom::edit::simplify(&pts, (0.5 / zoom.max(1e-3)).max(anicraft_engine::geom::planar::SNAP));
+                let points: Vec<[f32; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
+                // Selects what the loop encloses, or fills it in a Lasso Fill mode.
+                crate::lasso::finish(app, points, shift, multi);
+            }
+            Drag::Shape { start, cur } => create_shape(app, start, cur, shift, alt),
             Drag::Pan | Drag::None | Drag::CameraWheel { .. } => {}
         }
         app.drag = Drag::None;
@@ -836,6 +960,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.path_pick = None;
         app.status_ok(tr!("Attach to Path cancelled."));
     }
+    let mut pieces_hint_set = false;
     if resp.clicked()
         && !paused
         && let Some(p) = resp.interact_pointer_pos() {
@@ -900,7 +1025,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Tool::Select | Tool::Transform if !panning && hint_at(p).is_none() => {
                     app.bone_sel = None;
                     app.run("element.pick", json!({"x": sp.x, "y": sp.y, "add": shift}));
+                    if app.tool == Tool::Select && !shift {
+                        pieces_hint_set = pieces_hint(app, sp, zoom);
+                    }
                 }
+                // Nothing (freehand), a polygon's corner, or the Magic Wand (ADR 0142).
+                Tool::Lasso if !panning => crate::lasso::click(app, to_v(sp), xf, shift, multi),
                 Tool::Zoom => {
                     app.zoom_by(canvas, p, if alt { 0.5 } else { 2.0 }, ppp);
                 }
@@ -934,7 +1064,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     {
         commit_text(app);
         let sp = to_stage(p);
-        let slop = 3.0 / zoom.max(1e-3);
+        let slop = double_click_slop(zoom);
         if !open_text_at(app, sp, slop) {
             match app.s.hit_test(to_v(sp), slop) {
                 // A symbol instance (ADR 0045), a group (ADR 0073) or a drawing object (ADR 0080)
@@ -954,6 +1084,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 None => {}
             }
         }
+    }
+    // Double-clicking closes a polygon in progress, as Enter does (its second click placed no corner).
+    if app.tool == Tool::Lasso && !preview && !panning && resp.double_clicked() {
+        crate::lasso::double_click(app, shift, multi);
     }
     // Double-clicking the transformation point puts it back at the centre (ADR 0111).
     if app.tool == Tool::Transform
@@ -979,7 +1113,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if crate::shape_hints::menu(app, ui) || crate::motion_path::menu(app, ui) || crate::pathtools::point_menu(app, ui) {
             return;
         }
-        if multi {
+        if multi && (!app.onion_ui.sel.is_empty() || app.s.selection.is_empty()) {
             crate::onion::context_menu(app, ui);
             return;
         }
@@ -1007,12 +1141,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
             ui.separator();
-            for id in ["modify.convert_to_symbol", "modify.break_apart", "modify.group", "modify.ungroup"] {
+            for id in ["modify.convert_to_symbol", "modify.break_apart", "modify.break_apart_to_layers", "modify.distribute_to_layers", "modify.distribute_to_keyframes", "modify.group", "modify.ungroup"] {
                 crate::menus::cmd_item(app, ui, id);
             }
             // Modify › Combine Objects (ADR 0073), as in Animate's menu.
             ui.menu_button(tr!("Combine Objects"), |ui| {
-                for id in ["modify.union", "modify.intersect", "modify.punch", "modify.crop"] {
+                for id in ["modify.union", "modify.intersect", "modify.punch", "modify.crop", "modify.create_object"] {
                     crate::menus::cmd_item(app, ui, id);
                 }
             });
@@ -1031,7 +1165,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // ---- render the frame -----------------------------------------------------------------
     painter.rect_filled(stage_rect.translate(vec2(3.0, 4.0)), 0.0, T.stage_shadow);
     // Stage colour first, so a picture still rendering never shows as a hole.
-    painter.rect_filled(stage_rect, 0.0, crate::theme::to_color32(app.s.doc.stage.background));
+    painter.rect_filled(stage_rect, 0.0, crate::theme::to_color32(stage_colour(app)));
     if !preview && crate::rulers::grid_under(app) {
         crate::rulers::paint_grid(app, &painter, geo, stage_rect, ppp);
     }
@@ -1048,11 +1182,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // The stage's size in pixels: a change brings a GPU retry forward (ADR 0092).
             let size = ((vis.width() * ppp).round() as u32, (vis.height() * ppp).round() as u32);
             if let Some(n) = app.stage_cache.gpu.sync(app.prefs.stage_renderer, svc, ui.ctx(), size) {
-                let text = crate::gpu_stage::notice_text(&n);
-                match n {
-                    crate::gpu_stage::Notice::Back => app.status_ok(text),
-                    crate::gpu_stage::Notice::Stopped { .. } => app.status_err(text),
-                }
+                show_gpu_notice(app, &n, pieces_hint_set);
             }
         }
         // Jobs are keyed by who draws them, so a renderer switch re-renders (old tiles stand in).
@@ -1063,7 +1193,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // The grid under the artwork (ADR 0076): the stage colour is painted under it, and the
         // tiles come without it.
         let grid_under = crate::rulers::grid_under(app) && !preview;
-        let bg = (!grid_under).then_some(app.s.doc.stage.background);
+        let bg = (!grid_under).then_some(stage_colour(app));
         let stage_px = ((size.x * z).ceil().max(1.0) as u32, (size.y * z).ceil().max(1.0) as u32);
         let px = [(vis.min.x - st_origin.x) * ppp, (vis.min.y - st_origin.y) * ppp, (vis.max.x - st_origin.x) * ppp, (vis.max.y - st_origin.y) * ppp];
         let visible = tiles_for(z, stage_px, px, 0, bg, pasteboard);
@@ -1076,12 +1206,80 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // Render jobs take movie frames: the current scene starts at `start`.
         let start = app.s.doc.scene_start(app.s.scene);
         let frame = app.s.frame;
+        let dim = array_active && app.array_panel.dim_stage();
+        let focus = if dim {
+            let mut ids: Vec<_> = app.s.selection.ids().collect();
+            ids.sort_unstable();
+            Some(std::sync::Arc::from(ids))
+        } else {
+            None
+        };
+        let tile_generation = array_generation.filter(|_| onion.is_none_or(|o| !o.shows()));
+        if let Some(generation) = tile_generation
+            && app.stage_cache.array_tiles.is_none_or(|bounds| bounds.generation != generation)
+        {
+            app.stage_cache.array_tiles = Some(crate::array_gizmo::TileBounds::new(generation, &app.s.display_list(), &array_instances));
+        }
+        let array_tiles = app.stage_cache.array_tiles.filter(|bounds| Some(bounds.generation) == tile_generation);
         // Inside a symbol open in place, onion skin composes the symbol's own frames (ADR 0051).
         // Reference videos (ADR 0116): their pictures for this frame, on the stage alone. The
         // ones not decoded yet are on their way, and bring a repaint.
         let reference = crate::video_import::stage_frames(app, ui.ctx(), &pic.doc, pic.frame, true);
-        let jobs: Vec<(TileSpec, FrameJob)> = visible.into_iter().map(|t| { let j = make_job_for(raster, state, &pic.doc, pic.frame, t.view, onion).through_camera(preview).inside(pic.front.clone()).with_reference(reference.clone()); (t, j) }).collect();
+        let job_for_frame = |t: &TileSpec, frame, reference| {
+            make_job_for(raster, state, &pic.doc, frame, t.view, onion)
+                .through_camera(preview).inside(pic.front.clone()).with_reference(reference).dim_around(focus.clone())
+        };
+        let tile_job = |t: &TileSpec| {
+            let mut job = job_for_frame(t, pic.frame, reference.clone());
+            if let Some(bounds) = array_tiles {
+                job.key = bounds.key(&job, t.rect, z.recip(), dim, &array_instances);
+            }
+            job.preview_tile(array_active)
+        };
+        let mut jobs: Vec<(TileSpec, FrameJob)> = visible.into_iter().map(|t| { let j = tile_job(&t); (t, j) }).collect();
+        let playing = app.playing && !array_active;
+        let mut playback = (!array_active && onion.is_none()).then(|| {
+            let view = PlaybackView { state, scene: app.s.scene, raster, scale: z, viewport: px, camera: preview, pasteboard, grid_under };
+            app.stage_cache.playback.take().filter(|p| p.view == view)
+                .unwrap_or(Playback { view, pending: None, presented: None })
+        });
+        let mut target_frame = pic.frame;
+        if playing && let Some(pending) = playback.as_ref().and_then(|p| p.pending).filter(|f| *f != pic.frame) {
+            // Give the previous request time to finish even if the clock has moved on. A
+            // complete playhead frame from look-ahead can still take priority immediately.
+            let playhead_ready = jobs.iter().all(|(_, job)| {
+                app.stage_cache.tiles.iter().any(|tile| tile.key == job.key)
+                    || app.stage_cache.service.as_ref().and_then(|svc| svc.cached(job.key)).is_some_and(|img| img.error.is_none())
+            });
+            if !playhead_ready {
+                target_frame = pending;
+                let reference = anicraft_engine::video::shown(&app.video, &pic.doc, pending, false).frames;
+                for (spec, job) in &mut jobs {
+                    *job = job_for_frame(spec, pending, reference.clone());
+                }
+            }
+        }
+        let allow_filtered = app.prefs.render_mode == RenderMode::Auto && !app.playing
+            && matches!(app.array_panel.gizmo_geometry(), Some(crate::array_gizmo::Geometry::Linear(_)));
+        #[cfg(test)]
+        let allow_filtered = allow_filtered && !app.stage_cache.disable_filtered_array;
+        let provisional = if allow_filtered && let Some(generation) = tile_generation
+            && array_instances.first().and_then(|(_, el)| el.kind.filters()).is_some_and(|filters| {
+                filters.iter().any(|entry| entry.enabled && matches!(entry.filter, anicraft_engine::doc::Filter::Blur { .. }))
+            })
+            && let Some(svc) = &app.stage_cache.service
+        {
+            let cache = &mut app.stage_cache.filtered_array;
+            cache.update(ui.ctx(), svc, filtered_array::Scene { generation, state, dim, scale: z, jobs: &jobs, instances: &array_instances }, moved_array);
+            cache.provisional(ui.ctx(), state, app.array_panel.gizmo_drag.is_some())
+        } else {
+            app.stage_cache.filtered_array = Default::default();
+            None
+        };
         let keys: Vec<u64> = jobs.iter().map(|(_, j)| j.key).collect();
+        if let Some(svc) = &app.stage_cache.service {
+            svc.prepare_preview(if array_active { &keys } else { &[] });
+        }
         let missing: Vec<usize> = (0..jobs.len()).filter(|&i| !app.stage_cache.has(keys[i])).collect();
         let set = jobs.first().map(|(_, j)| j.set);
         // A zoom that is still changing draws nothing new: this frame's zoom level is gone by
@@ -1099,8 +1297,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             svc.show(set);
         }
 
+        let mut render_failed = false;
         if !missing.is_empty()
             && !zooming
+            && provisional != Some(true)
             && let Some(svc) = &app.stage_cache.service
         {
             // Latency vs throughput (ADR 0006): an edit (the document changed under the picture
@@ -1114,13 +1314,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 && match app.prefs.render_mode {
                     RenderMode::Immediate => true,
                     RenderMode::Background => false,
-                    RenderMode::Auto => app.stage_cache.ms <= IMMEDIATE_BUDGET_MS,
+                    RenderMode::Auto => provisional.is_none() && app.stage_cache.ms <= IMMEDIATE_BUDGET_MS,
                 };
             let batch: Vec<FrameJob> = missing.iter().map(|&i| jobs[i].1.clone()).collect();
             // Moving around the picture already on screen (a pan, a zoom come to rest): with
             // no render thread the tiles come a few a frame, nearest the centre first, so the
             // frame stays short. An edit or another frame is one whole picture, drawn at once.
-            let moving = app.stage_cache.shown_state == Some(state) && app.stage_cache.shown_frame == Some(pic.frame);
+            let moving = app.stage_cache.shown_state == Some(state) && app.stage_cache.shown_frame == Some(target_frame);
             let started = web_time::Instant::now();
             let results: Vec<Option<std::sync::Arc<FrameImage>>> = if immediate {
                 svc.render_now_batch(batch).into_iter().map(Some).collect()
@@ -1138,7 +1338,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if img.error.is_none() {
                         app.stage_cache.drawn_by = Some((img.gpu, img.fallback.clone()));
                     }
-                    if let Some(e) = app.stage_cache.upload(ui.ctx(), &img, &jobs[i].0, &keys) {
+                    if let Some(e) = app.stage_cache.upload(ui.ctx(), &img, &jobs[i].0, &keys, array_active) {
                         error = Some(e);
                     }
                 }
@@ -1151,21 +1351,37 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
                 let tiles = missing.len().max(1) as f32;
                 let batch_ms = if immediate { wall } else { ms / cores.min(tiles) };
-                app.stage_cache.ms = batch_ms * keys.len() as f32 / tiles;
+                app.stage_cache.ms = if array_active { batch_ms } else { batch_ms * keys.len() as f32 / tiles };
             }
             if let Some(e) = error {
                 app.status_err(crate::i18n::t_dyn(&e).into_owned());
+                render_failed = true;
             }
         }
         let ready = keys.iter().filter(|k| app.stage_cache.tiles.iter().any(|t| t.key == **k)).count();
+        // A current transparent tile cannot hide older pixels underneath it. Use at most
+        // one same-rectangle placeholder, and only until the current tile is ready.
+        let mut placeholders = Vec::new();
+        if array_active && ready < keys.len() {
+            for (spec, job) in &jobs {
+                if !app.stage_cache.tiles.iter().any(|t| t.key == job.key)
+                    && let Some(old) = app.stage_cache.tiles.iter()
+                        .filter(|t| t.rect == spec.rect)
+                        .max_by_key(|t| t.used)
+                {
+                    placeholders.push(old.key);
+                }
+            }
+        }
+        app.stage_cache.tiles.retain(|tile| !tile.array || (array_active && (keys.contains(&tile.key) || placeholders.contains(&tile.key))));
         app.stage_cache.ready = (ready, keys.len());
         if ready == keys.len() {
             app.stage_cache.shown_state = Some(state);
-            app.stage_cache.shown_frame = Some(pic.frame);
-            // The view is whole: tiles of other states and zooms were only standing in for
-            // it, so their textures go now instead of when 192 newer ones have pushed them out.
+            app.stage_cache.shown_frame = Some(target_frame);
+            // Prune obsolete textures once the view is whole. An Array edit can reuse
+            // a tile keyed by its contents even when that tile belongs to an older set.
             if let Some(set) = set {
-                app.stage_cache.tiles.retain(|t| t.set == set);
+                app.stage_cache.tiles.retain(|t| t.set == set || keys.contains(&t.key));
             }
         } else if !zooming && app.stage_cache.service.as_ref().is_some_and(|s| !s.has_thread()) {
             // No render thread tells us when the rest is ready: it is drawn next frame.
@@ -1184,8 +1400,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     let then = anicraft_engine::video::shown(&app.video, &app.s.doc, start + f, false).frames;
                     ahead.extend(jobs.iter().map(|(t, _)| make_job_for(raster, state, &app.s.doc, start + f, t.view, None).through_camera(preview).with_reference(then.clone())));
                 }
+            } else if !array_active {
+                ahead.extend(tiles_for(z, stage_px, px, 1, bg, pasteboard).into_iter().filter(|t| !jobs.iter().any(|(v, _)| v.rect == t.rect)).map(|t| tile_job(&t)));
             } else {
-                ahead.extend(tiles_for(z, stage_px, px, 1, bg, pasteboard).into_iter().filter(|t| !jobs.iter().any(|(v, _)| v.rect == t.rect)).map(|t| make_job_for(raster, state, &pic.doc, pic.frame, t.view, onion).through_camera(preview).with_reference(reference.clone())));
+                ahead = app.stage_cache.filtered_array.pending();
             }
             svc.prefetch(ahead);
         }
@@ -1196,52 +1414,80 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let r = Rect::from_min_max(st_screen(Vec2::new(t.rect[0], t.rect[1])), st_screen(Vec2::new(t.rect[2], t.rect[3])));
             painter.image(t.tex.id(), r, uv, Color32::WHITE);
         };
-        if ready < keys.len() {
-            let view_rect = [(vis.min.x - st_origin.x) / st_zoom, (vis.min.y - st_origin.y) / st_zoom, (vis.max.x - st_origin.x) / st_zoom, (vis.max.y - st_origin.y) / st_zoom];
-            let overlaps_view = |r: &[f32; 4]| r[0] < view_rect[2] && r[2] > view_rect[0] && r[1] < view_rect[3] && r[3] > view_rect[1];
-            let mut scaled_transparent: Vec<_> = if ready == 0 {
-                tiles.iter().filter(|t| !t.opaque && t.scale != z && overlaps_view(&t.rect)).collect()
+        let whole = !keys.is_empty() && ready == keys.len();
+        if playing {
+            let presented = if whole {
+                Some((target_frame, keys.as_slice()))
             } else {
-                Vec::new()
+                playback.as_ref().and_then(|p| p.presented.as_ref()).filter(|prior| {
+                    // Reference frames can finish decoding independently of the document state.
+                    let reference = anicraft_engine::video::shown(&app.video, &pic.doc, prior.frame, false).frames;
+                    prior.keys.len() == keys.len()
+                        && jobs.iter().zip(&prior.keys).all(|((spec, _), key)| job_for_frame(spec, prior.frame, reference.clone()).key == *key)
+                        && prior.keys.iter().all(|key| app.stage_cache.tiles.iter().any(|t| t.key == *key && t.frame == prior.frame))
+                }).map(|p| (p.frame, p.keys.as_slice()))
             };
-            scaled_transparent.sort_unstable_by_key(|t| std::cmp::Reverse(t.used));
-            if let Some(latest) = scaled_transparent.first() {
-                // During a zoom, the old grid can be the only picture. Use one set and one
-                // texture per rectangle so overlapping stale pictures do not stack alpha.
-                let clipped = painter.with_clip_rect(vis);
-                let mut painted = std::collections::HashSet::new();
-                for t in scaled_transparent.iter().filter(|t| t.set == latest.set && painted.insert(t.rect.map(f32::to_bits))) {
-                    paint_tile(&clipped, t);
+            if let Some((frame, paint_keys)) = presented {
+                for t in app.stage_cache.tiles.iter().filter(|t| t.frame == frame && paint_keys.contains(&t.key)) {
+                    paint_tile(&painter, t);
                 }
-            } else {
-                // Fill missing rectangles once. A ready transparent tile cannot hide stale
-                // pixels beneath it, so only missing tiles can use these placeholders.
-                for (spec, job) in &jobs {
-                    if !tiles.iter().any(|t| t.key == job.key)
-                        && let Some(old) = tiles.iter().filter(|t| !t.opaque && t.rect == spec.rect).max_by_key(|t| t.used)
-                    {
-                        paint_tile(&painter, old);
+            }
+        } else if ready < keys.len() && provisional.is_some() {
+            app.stage_cache.filtered_array.paint(&painter.with_clip_rect(vis), state, &array_instances, st_screen);
+        } else if array_active {
+            for old in tiles.iter().filter(|tile| placeholders.contains(&tile.key)) {
+                paint_tile(&painter, old);
+            }
+            for t in tiles.iter().filter(|t| keys.contains(&t.key)) {
+                paint_tile(&painter, t);
+            }
+        } else {
+            if ready < keys.len() {
+                let view_rect = [(vis.min.x - st_origin.x) / st_zoom, (vis.min.y - st_origin.y) / st_zoom, (vis.max.x - st_origin.x) / st_zoom, (vis.max.y - st_origin.y) / st_zoom];
+                let overlaps_view = |r: &[f32; 4]| r[0] < view_rect[2] && r[2] > view_rect[0] && r[1] < view_rect[3] && r[3] > view_rect[1];
+                let mut scaled_transparent: Vec<_> = if ready == 0 {
+                    tiles.iter().filter(|t| !t.opaque && t.scale != z && overlaps_view(&t.rect)).collect()
+                } else {
+                    Vec::new()
+                };
+                scaled_transparent.sort_unstable_by_key(|t| std::cmp::Reverse(t.used));
+                if let Some(latest) = scaled_transparent.first() {
+                    // During a zoom, the old grid can be the only picture. Use one set and one
+                    // texture per rectangle so overlapping stale pictures do not stack alpha.
+                    let clipped = painter.with_clip_rect(vis);
+                    let mut painted = std::collections::HashSet::new();
+                    for t in scaled_transparent.iter().filter(|t| t.set == latest.set && painted.insert(t.rect.map(f32::to_bits))) {
+                        paint_tile(&clipped, t);
+                    }
+                } else {
+                    // Fill missing rectangles once. A ready transparent tile cannot hide stale
+                    // pixels beneath it, so only missing tiles can use these placeholders.
+                    for (spec, job) in &jobs {
+                        if !tiles.iter().any(|t| t.key == job.key)
+                            && let Some(old) = tiles.iter().filter(|t| !t.opaque && t.rect == spec.rect).max_by_key(|t| t.used)
+                        {
+                            paint_tile(&painter, old);
+                        }
+                    }
+                }
+                if bg.is_some_and(|color| color.a >= 1.0) {
+                    // Opaque fallbacks cover transparent placeholders only where they overlap.
+                    // Keep them inside the stage, clear of any ready transparent pasteboard tiles.
+                    let stage_painter = painter.with_clip_rect(stage_rect);
+                    let mut stale_opaque: Vec<_> = tiles.iter().filter(|t| t.opaque && !keys.contains(&t.key) && overlaps_view(&t.rect)).collect();
+                    stale_opaque.sort_by_key(|t| t.used);
+                    for t in stale_opaque.iter().rev().take(96).rev() {
+                        paint_tile(&stage_painter, t);
                     }
                 }
             }
-            if bg.is_some_and(|color| color.a >= 1.0) {
-                // Opaque fallbacks cover transparent placeholders only where they overlap.
-                // Keep them inside the stage, clear of any ready transparent pasteboard tiles.
-                let stage_painter = painter.with_clip_rect(stage_rect);
-                let mut stale_opaque: Vec<_> = tiles.iter().filter(|t| t.opaque && !keys.contains(&t.key) && overlaps_view(&t.rect)).collect();
-                stale_opaque.sort_by_key(|t| t.used);
-                for t in stale_opaque.iter().rev().take(96).rev() {
-                    paint_tile(&stage_painter, t);
-                }
+            for t in tiles.iter().filter(|t| keys.contains(&t.key)) {
+                paint_tile(&painter, t);
             }
         }
-        for t in tiles.iter().filter(|t| keys.contains(&t.key)) {
-            paint_tile(&painter, t);
-        }
-
         // While a background render catches up with a drag, outline where the selection is now,
         // so the artwork never seems to lag the pointer.
-        if show_edges && ready < keys.len() && !preview && matches!(app.drag, Drag::Move { .. } | Drag::SnapMove { .. } | Drag::Transform { .. } | Drag::Bend { .. } | Drag::RawPoint { .. } | Drag::RawHandle { .. }) {
+        if show_edges && ready < keys.len() && !preview && matches!(app.drag, Drag::Move { .. } | Drag::SnapMove { .. } | Drag::Transform { .. } | Drag::Bend { .. } | Drag::RawPoint { .. } | Drag::RawHandle { .. } | Drag::PullHandle { .. }) {
             let to_px = Affine::translate(origin.x, origin.y).mul(&Affine::scale(zoom, zoom));
             let dl = app.s.display_list();
             let stroke = Stroke::new(1.5, T.selection);
@@ -1252,6 +1498,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         }
+        if let Some(playback) = &mut playback {
+            playback.pending = (playing && !whole && !render_failed && !zooming).then_some(target_frame);
+            if whole {
+                playback.presented = Some(PresentedFrame { frame: target_frame, keys });
+            }
+        }
+        app.stage_cache.playback = playback;
     }
     painter.rect_stroke(stage_rect, 0.0, Stroke::new(1.0, T.stage_edge), StrokeKind::Outside);
     // The grid over the artwork, and the guides (ADR 0076): the stage's, not the camera's.
@@ -1263,6 +1516,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // ---- overlays -------------------------------------------------------------------------
+    if array_active {
+        if let Some(gizmo) = array_gizmo {
+            gizmo.paint(&painter);
+        }
+        if app.array_panel.shows_registrations() && let Some(projection) = array_projection {
+            let show_custom_pivot = !matches!(app.array_panel.gizmo_geometry(), Some(crate::array_gizmo::Geometry::Grid(_)));
+            crate::array_gizmo::paint_registrations(&painter, projection, &array_instances, show_custom_pivot);
+        }
+        let badge = format!("{:.0}%", st_zoom * 100.0);
+        painter.text(canvas.right_bottom() + vec2(-10.0, -8.0), egui::Align2::RIGHT_BOTTOM, badge, crate::theme::font(crate::theme::Type::Data), T.text_dim);
+        crate::a11y::surface(ui, &resp, tr!("Stage · Array preview"));
+        crate::rulers::paint(ui, &bars, geo, ui.input(|i| i.pointer.latest_pos()));
+        return;
+    }
     // The camera frame (or, previewing, the Camera tool's handle) comes first, under the
     // selection.
     crate::camera_tool::draw(app, &painter, &cam_geo, pointer);
@@ -1312,10 +1579,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
     let transforming = app.tool == Tool::Transform;
     // An open envelope (ADR 0080) shows its mesh instead of boxes.
-    let enveloped = crate::shape_envelope::shown(app).is_some();
+    let enveloped = crate::shape_envelope::shown(app).is_some() || crate::shape_distort::shown(app).is_some();
     // Selected raw fills and strokes (ADRs 0031, 0041) show an
     // Animate-style stipple overlay instead of a bounding box.
-    if show_edges && app.tool == Tool::Select && !preview {
+    if show_edges && matches!(app.tool, Tool::Select | Tool::Lasso) && !preview {
         let gap = dot_gap_points(ppp);
         let to_px = Affine::translate(origin.x, origin.y)
             .mul(&Affine::scale(zoom, zoom));
@@ -1437,7 +1704,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // Transform shows the fill's handles (ADR 0074).
             continue;
         }
-        if app.tool == Tool::Select && raw.contains(&(layer, id)) {
+        if matches!(app.tool, Tool::Select | Tool::Lasso) && raw.contains(&(layer, id)) {
             continue; // dots above
         }
         if transforming && enveloped {
@@ -1467,7 +1734,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         // registration point
         let o = to_screen(e.transform.translation());
-        painter.circle(o, 3.5, Color32::WHITE, Stroke::new(1.0, Color32::BLACK));
+        crate::theme::registration_mark(&painter, o);
     }
     // Free transform box: recomputed every frame so it follows the artwork while you drag.
     // One element shows its own box, turned, scaled and skewed as it is (ADR 0111, #175);
@@ -1484,10 +1751,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // The transformation point (ADR 0111): the instance's own, the one held for the
         // selection, or the box's centre; or, when each object is transformed about its own
         // point (ADR 0109), every object's (past a few hundred objects the box alone shows,
-        // so a huge selection stays quick).
+        // so a huge selection stays quick). While Alt is held during a rotate drag, show the
+        // opposite-corner pivot actually in use.
         let mode = app.s.style.transform_origin;
         let own = !multi && mode != anicraft_engine::TransformOrigin::Selection && app.s.selection.len() <= MAX_ORIGIN_MARKS;
-        let points: Vec<Pos2> = if own { anicraft_engine::transform_origins(&app.s, mode).into_iter().map(|(_, at)| to_screen(at)).collect() } else { vec![to_screen(frame.point)] };
+        let alt_pivot = match app.drag {
+            Drag::Transform { kind: XfKind::Rotate, start, bounds, .. } if alt && mode == anicraft_engine::TransformOrigin::Selection => Some(app.xf.drag.unwrap_or_else(|| crate::xform::Frame::upright(bounds)).rotate_pivot(start, true)),
+            Drag::MultiTransform { kind: XfKind::Rotate, start, bounds, .. } if alt => Some(crate::xform::Frame::upright(bounds).rotate_pivot(start, true)),
+            _ => None,
+        };
+        let points: Vec<Pos2> = if let Some(p) = alt_pivot {
+            vec![to_screen(p)]
+        } else if own {
+            anicraft_engine::transform_origins(&app.s, mode).into_iter().map(|(_, at)| to_screen(at)).collect()
+        } else {
+            vec![to_screen(frame.point)]
+        };
         for c in points {
             painter.circle(c, 4.0, Color32::WHITE, Stroke::new(1.0, T.selection));
             painter.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(1.0, T.selection));
@@ -1498,6 +1777,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     crate::widthtool::draw_overlay(app, &painter, xf, pointer.filter(|p| canvas.contains(*p)));
     crate::gradient_tool::draw_overlay(app, &painter, xf, pointer.filter(|p| canvas.contains(*p) && !panning));
     crate::shape_envelope::draw_overlay(app, &painter, xf, pointer.filter(|p| canvas.contains(*p) && !panning));
+    crate::shape_distort::draw_overlay(app, &painter, xf, pointer.filter(|p| canvas.contains(*p) && !panning));
+    crate::lasso::draw_overlay(app, &painter, xf, pointer.filter(|p| canvas.contains(*p) && !panning));
     // Strokes on their way into the document (ADR 0129), under the one in hand.
     crate::ink::draw(app, &painter, xf);
     crate::brushtool::draw_overlay(app, &painter, xf, pointer.filter(|p| canvas.contains(*p) && !panning && !paused));
@@ -1518,16 +1799,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             painter.rect_filled(r, 0.0, T.selection.gamma_multiply(0.12));
             painter.rect_stroke(r, 0.0, sel_stroke, StrokeKind::Middle);
         }
+        Drag::Lasso if app.lasso.len() >= 2 => {
+            let pts: Vec<Pos2> = app.lasso.iter().map(|p| to_screen(*p)).collect();
+            if let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+                && pts.len() >= 3
+            {
+                painter.add(egui::Shape::dashed_line(&[last, first], Stroke::new(1.0, T.selection.gamma_multiply(0.65)), 4.0, 3.0));
+            }
+            painter.add(egui::Shape::line(pts, sel_stroke));
+        }
         Drag::PointMarquee { start, cur } => {
             let r = Rect::from_two_pos(to_screen(Vec2::new(start.x, start.y)), to_screen(Vec2::new(cur.x, cur.y)));
             painter.rect_filled(r, 0.0, T.selection.gamma_multiply(0.12));
             painter.rect_stroke(r, 0.0, sel_stroke, StrokeKind::Middle);
         }
-        Drag::Shape { start, cur } => draw_preview(app, &painter, to_screen(Vec2::new(start.x, start.y)), to_screen(Vec2::new(cur.x, cur.y)), zoom),
+        Drag::Shape { start, cur } => draw_preview(app, &painter, start, cur, shift, alt, xf),
         _ => {}
     }
     // The drawing tools show where a press would start, snapped (ADR 0045).
-    let draws = matches!(app.tool, Tool::Line | Tool::Rect | Tool::Oval | Tool::Star | Tool::Pen) && !panning && !paused && app.pen.as_ref().is_none_or(|p| !p.dragging);
+    let draws = matches!(app.tool, Tool::Line | Tool::Rect | Tool::Oval | Tool::RectPrimitive | Tool::OvalPrimitive | Tool::Star | Tool::Pen) && !panning && !paused && app.pen.as_ref().is_none_or(|p| !p.dragging);
     if draws && app.drag == Drag::None {
         match pointer.filter(|p| canvas.contains(*p) && resp.hovered()) {
             Some(p) => {
@@ -1715,6 +2005,22 @@ fn move_raw_point(app: &mut App, c: Pos2, zoom: f32) {
     }
 }
 
+/// Starts a Free Transform move. With `copy`, Alt-drag duplicates the selection into the same
+/// gesture, so the following transform moves the copy and one undo removes it again (#643).
+fn begin_transform_move(app: &mut App, copy: bool) {
+    if copy {
+        app.s.begin_gesture(tr_noop!("Copy"));
+        // A copy that could not be made (the status bar says why) leaves a plain move: the
+        // step is then named for what it does.
+        if app.run("edit.duplicate", json!({"dx": 0, "dy": 0})).is_none() {
+            app.s.end_gesture();
+            app.s.begin_gesture(tr_noop!("Free Transform"));
+        }
+    } else {
+        app.s.begin_gesture(tr_noop!("Free Transform"));
+    }
+}
+
 /// A Selection-tool press at `sp` (stage) on raw shapes (ADR 0041): an unselected corner or end
 /// moves, an unselected segment or fill edge bends; anything else is picked (unless it already
 /// is) and moved. With `corner` (Ctrl, ⌘ on macOS), as in Animate, an edge gets a corner point
@@ -1771,6 +2077,55 @@ fn select_press(app: &mut App, sp: Pos2, shift: bool, corner: bool, copy: bool, 
             Drag::SnapMove { start: sp, applied: egui::Vec2::ZERO }
         }
         None => Drag::Marquee { start: sp, cur: sp },
+    }
+}
+
+/// Stage-space hit slop for the Selection tool's double-click (3 screen points at the current zoom).
+fn double_click_slop(zoom: f32) -> f32 {
+    3.0 / zoom.max(1e-3)
+}
+
+/// The first time a click with the Selection tool takes one piece of raw artwork that has others
+/// joined to it (a fill and its outline, or one side of a rectangle's outline), the status bar
+/// says they are separate pieces and that a double-click takes them all (#343, P-017). Once: a
+/// preference remembers that it was said. Returns true when the hint was set this call.
+fn pieces_hint(app: &mut App, sp: Pos2, zoom: f32) -> bool {
+    if app.prefs.pieces_hint_shown {
+        return false;
+    }
+    let picked = app.s.selected_elements();
+    let [(layer, el)] = picked.as_slice() else { return false };
+    // `element.pick` uses a fixed tolerance of 2, whereas a double-click hit-tests with
+    // `double_click_slop(zoom)`. At high zoom a click can pick a piece that a double-click at
+    // the same point would miss (or hit another piece under); don't promise what won't work.
+    if app.s.hit_test(to_v(sp), double_click_slop(zoom)) != Some((*layer, el.id)) {
+        return false;
+    }
+    if app.s.connected_pieces(*layer, el.id).len() < 2 {
+        return false;
+    }
+    app.status_ok(tr!("Selected one piece: a fill and its outline, and lines that meet, are separate pieces. Double-click to select the pieces joined to it"));
+    app.prefs.pieces_hint_shown = true;
+    // A failed save shows its error in place of the hint: a later click may say it again.
+    if !app.save_prefs() {
+        app.prefs.pieces_hint_shown = false;
+        return false;
+    }
+    true
+}
+
+/// Reports a GPU stage notice in the status bar. Because the status bar draws before the stage,
+/// a notice fired in the same `show` call as `pieces_hint` replaces the hint before the user can
+/// see it; roll back `pieces_hint_shown` so a later click can still say it.
+fn show_gpu_notice(app: &mut App, notice: &crate::gpu_stage::Notice, pieces_hint_set: bool) {
+    if pieces_hint_set && app.prefs.pieces_hint_shown {
+        app.prefs.pieces_hint_shown = false;
+        let _ = app.save_prefs();
+    }
+    let text = crate::gpu_stage::notice_text(notice);
+    match notice {
+        crate::gpu_stage::Notice::Back => app.status_ok(text),
+        crate::gpu_stage::Notice::Stopped { .. } => app.status_err(text),
     }
 }
 
@@ -4933,7 +5288,8 @@ pub(crate) fn xf_total(kind: XfKind, b: [f32; 4], start: Pos2, cur: Pos2, shift:
 }
 
 /// [`xf_total`] with the transformation point `about` (default: the box's centre): what a
-/// rotation turns about, and what Alt scales and skews about (ADR 0111).
+/// rotation turns about (Alt turns about the corner opposite `start`), and what Alt scales and
+/// skews about (ADR 0111).
 pub(crate) fn xf_total_about(kind: XfKind, b: [f32; 4], about: Option<Pos2>, start: Pos2, cur: Pos2, shift: bool, alt: bool) -> Affine {
     let [x0, y0, x1, y1] = b;
     let (cx, cy) = about.map_or(((x0 + x1) / 2.0, (y0 + y1) / 2.0), |p| (p.x, p.y));
@@ -4991,14 +5347,20 @@ pub(crate) fn xf_total_about(kind: XfKind, b: [f32; 4], about: Option<Pos2>, sta
             }
         }
         XfKind::Rotate => {
-            let a0 = (start.y - cy).atan2(start.x - cx);
-            let a1 = (cur.y - cy).atan2(cur.x - cx);
+            let (px, py) = if alt {
+                let corners = [(pos2(x0, y0), (x1, y1)), (pos2(x1, y0), (x0, y1)), (pos2(x1, y1), (x0, y0)), (pos2(x0, y1), (x1, y0))];
+                corners.into_iter().min_by(|(a, _), (b, _)| a.distance_sq(start).total_cmp(&b.distance_sq(start))).map_or((cx, cy), |(_, opp)| opp)
+            } else {
+                (cx, cy)
+            };
+            let a0 = (start.y - py).atan2(start.x - px);
+            let a1 = (cur.y - py).atan2(cur.x - px);
             let mut a = a1 - a0;
             if shift {
                 let step = 15f32.to_radians();
                 a = (a / step).round() * step;
             }
-            about(cx, cy, Affine::rotate(a))
+            about(px, py, Affine::rotate(a))
         }
     }
 }
@@ -5022,17 +5384,41 @@ fn constrain(tool: Tool, start: Pos2, cur: Pos2, shift: bool) -> Pos2 {
     }
 }
 
-fn create_shape(app: &mut App, start: Pos2, cur: Pos2) {
-    let d = cur - start;
+/// Bounding box `(origin, size)` for a Rectangle or Oval drag from `start` to `cur`:
+/// Shift makes width and height equal, and Alt centres the box on `start` with half-extent
+/// `cur - start` (doubling its size).
+fn shape_box(tool: Tool, start: Pos2, cur: Pos2, shift: bool, alt: bool) -> (Pos2, egui::Vec2) {
+    let end = constrain(tool, start, cur, shift);
+    let d = end - start;
+    let (a, b) = if alt && tool.draws_box() {
+        (start - d, start + d)
+    } else {
+        (start, end)
+    };
+    let r = Rect::from_two_pos(a, b);
+    (r.min, r.max - r.min)
+}
+
+fn create_shape(app: &mut App, start: Pos2, cur: Pos2, shift: bool, alt: bool) {
+    let end = constrain(app.tool, start, cur, shift);
+    let d = end - start;
     if d.length() < 1.0 {
         return;
     }
     match app.tool {
         Tool::Rect => {
-            app.draw("draw.rect", json!({"x": start.x, "y": start.y, "w": d.x, "h": d.y, "radius": app.rect_radius}));
+            let (origin, size) = shape_box(app.tool, start, cur, shift, alt);
+            app.draw("draw.rect", json!({"x": origin.x, "y": origin.y, "w": size.x, "h": size.y, "radius": app.rect_radius}));
         }
         Tool::Oval => {
-            app.draw("draw.ellipse", json!({"x": start.x, "y": start.y, "w": d.x, "h": d.y}));
+            let (origin, size) = shape_box(app.tool, start, cur, shift, alt);
+            app.draw("draw.ellipse", json!({"x": origin.x, "y": origin.y, "w": size.x, "h": size.y}));
+        }
+        Tool::RectPrimitive | Tool::OvalPrimitive => {
+            let (origin, size) = shape_box(app.tool, start, cur, shift, alt);
+            if let Some((id, p)) = app.primitives.draw(app.tool, origin.x, origin.y, size.x, size.y) {
+                app.draw(id, p);
+            }
         }
         Tool::Star => {
             let mut p = app.polystar.params();
@@ -5042,25 +5428,29 @@ fn create_shape(app: &mut App, start: Pos2, cur: Pos2) {
             app.draw("draw.star", p);
         }
         Tool::Line => {
-            app.draw("draw.line", json!({"x0": start.x, "y0": start.y, "x1": cur.x, "y1": cur.y}));
+            app.draw("draw.line", json!({"x0": start.x, "y0": start.y, "x1": end.x, "y1": end.y}));
         }
         _ => {}
     }
 }
 
-fn draw_preview(app: &App, painter: &egui::Painter, a: Pos2, b: Pos2, zoom: f32) {
+fn draw_preview(app: &App, painter: &egui::Painter, start: Pos2, cur: Pos2, shift: bool, alt: bool, xf: crate::pathtools::Xf) {
     let st = &app.s.style;
+    let zoom = xf.zoom;
     let fill = if st.use_fill { crate::theme::to_color32(st.fill).gamma_multiply(0.6) } else { Color32::TRANSPARENT };
     let stroke = Stroke::new((st.stroke_width * zoom).max(1.0), if st.use_stroke { crate::theme::to_color32(st.stroke) } else { T.selection });
+    let screen = |p: Pos2| pos2(xf.origin.x + p.x * zoom, xf.origin.y + p.y * zoom);
     match app.tool {
         Tool::Rect => {
-            let r = Rect::from_two_pos(a, b);
+            let (origin, size) = shape_box(app.tool, start, cur, shift, alt);
+            let r = Rect::from_two_pos(screen(origin), screen(origin + size));
             let rad = (app.rect_radius * zoom).min(r.width() / 2.0).min(r.height() / 2.0).clamp(0.0, 255.0) as u8;
             painter.rect_filled(r, rad, fill);
             painter.rect_stroke(r, rad, stroke, StrokeKind::Middle);
         }
         Tool::Oval => {
-            let r = Rect::from_two_pos(a, b);
+            let (origin, size) = shape_box(app.tool, start, cur, shift, alt);
+            let r = Rect::from_two_pos(screen(origin), screen(origin + size));
             let pts: Vec<Pos2> = (0..64)
                 .map(|i| {
                     let t = i as f32 / 64.0 * std::f32::consts::TAU;
@@ -5069,13 +5459,27 @@ fn draw_preview(app: &App, painter: &egui::Painter, a: Pos2, b: Pos2, zoom: f32)
                 .collect();
             painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
         }
+        Tool::RectPrimitive | Tool::OvalPrimitive => {
+            // The outline the command will draw, from the tool's options (ADR 0142).
+            let (origin, size) = shape_box(app.tool, start, cur, shift, alt);
+            let centre = origin + size * 0.5;
+            if let Some(prim) = app.primitives.primitive(app.tool, size.x, size.y) {
+                let place = Affine::translate(centre.x, centre.y);
+                for pl in prim.path().flatten(&place, 0.5 / zoom.max(1e-3)) {
+                    let pts: Vec<Pos2> = pl.points.iter().map(|v| screen(Pos2::new(v.x, v.y))).collect();
+                    painter.add(if pl.closed { egui::Shape::closed_line(pts, stroke) } else { egui::Shape::line(pts, stroke) });
+                }
+            }
+        }
         Tool::Star => {
             // The same corners the command draws (ADR 0080).
+            let (a, b) = (screen(start), screen(constrain(app.tool, start, cur, shift)));
             let o = app.polystar;
             let pts: Vec<Pos2> = anicraft_engine::geom::polystar_corners(a.x, a.y, (b - a).length(), o.sides.clamp(3, 32), o.star, o.point_size).into_iter().map(|v| Pos2::new(v.x, v.y)).collect();
             painter.add(egui::Shape::closed_line(pts, stroke));
         }
         Tool::Line => {
+            let (a, b) = (screen(start), screen(constrain(app.tool, start, cur, shift)));
             painter.line_segment([a, b], stroke);
         }
         _ => {}
@@ -5091,6 +5495,37 @@ mod draw_tests {
         App::with_context(&ctx, anicraft_engine::Session::new(anicraft_engine::doc::Document::default()), Some(std::path::PathBuf::from("unused.png")))
     }
 
+    /// #637: Alt draws a rectangle or oval symmetrically about the press point, doubling its
+    /// size relative to a corner drag, and combines with Shift for a centred square or circle.
+    #[test]
+    fn alt_draws_rect_and_oval_from_centre() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let start = pos2(100.0, 100.0);
+        for tool in [Tool::Rect, Tool::Oval] {
+            for cur in [pos2(160.0, 130.0), pos2(40.0, 70.0), pos2(150.0, 60.0)] {
+                let (plain_o, plain_s) = shape_box(tool, start, cur, false, false);
+                let plain_r = Rect::from_min_size(plain_o, plain_s);
+                assert!(plain_r.min == start || plain_r.max == start || pos2(plain_r.min.x, plain_r.max.y) == start || pos2(plain_r.max.x, plain_r.min.y) == start, "{tool:?} without Alt has a corner at start");
+                assert!(near(plain_s.x, (cur.x - start.x).abs()) && near(plain_s.y, (cur.y - start.y).abs()), "{tool:?} without Alt matches drag extent");
+
+                let (alt_o, alt_s) = shape_box(tool, start, cur, false, true);
+                let alt_c = alt_o + alt_s * 0.5;
+                assert!(near(alt_c.x, start.x) && near(alt_c.y, start.y), "{tool:?} with Alt is centred on start: {alt_c:?}");
+                assert!(near(alt_s.x, plain_s.x * 2.0) && near(alt_s.y, plain_s.y * 2.0), "{tool:?} with Alt is twice as wide and high: {alt_s:?} vs {plain_s:?}");
+
+                let (sq_o, sq_s) = shape_box(tool, start, cur, true, true);
+                let sq_c = sq_o + sq_s * 0.5;
+                assert!(near(sq_c.x, start.x) && near(sq_c.y, start.y), "{tool:?} with Shift+Alt is centred on start: {sq_c:?}");
+                assert!(near(sq_s.x, sq_s.y), "{tool:?} with Shift+Alt has equal width and height: {sq_s:?}");
+            }
+        }
+        // Star and Line keep their behaviour when Alt is held.
+        let cur = pos2(160.0, 130.0);
+        for tool in [Tool::Star, Tool::Line] {
+            assert_eq!(shape_box(tool, start, cur, false, true), shape_box(tool, start, cur, false, false), "{tool:?} is unchanged by Alt");
+        }
+    }
+
     /// #205, #243: a shape or a line drawn with a tool leaves nothing selected (no box around
     /// the last stroke), in merge drawing and in Object Drawing, and the previous selection
     /// goes too, as in Animate. Undo still takes the shape away in one step.
@@ -5102,7 +5537,7 @@ mod draw_tests {
             for tool in [Tool::Line, Tool::Rect, Tool::Oval, Tool::Star] {
                 app.tool = tool;
                 let before = app.s.history_len();
-                create_shape(&mut app, pos2(10.0, 10.0), pos2(80.0, 60.0));
+                create_shape(&mut app, pos2(10.0, 10.0), pos2(80.0, 60.0), false, false);
                 assert_eq!(app.s.history_len(), before + 1, "{tool:?} drew");
                 assert!(app.s.selection.is_empty(), "{tool:?}, object {object}: nothing selected");
             }
@@ -5112,6 +5547,37 @@ mod draw_tests {
             let n = app.s.visible_elements().len();
             app.s.undo().expect("undo");
             assert!(app.s.visible_elements().len() < n, "one undo takes the stroke away");
+        }
+    }
+
+    #[test]
+    fn free_transform_alt_drag_moves_a_copy_in_one_undo_step() {
+        for object in [true, false] {
+            let mut app = app();
+            app.s.style.object_drawing = object;
+            app.run("draw.rect", json!({"x": 10, "y": 20, "w": 100, "h": 80, "fill": "#3366ff", "stroke": "#000000", "object": object}));
+            let before_doc = app.s.doc.clone();
+            let before: Vec<(u64, Affine)> = app.s.visible_elements().into_iter().map(|e| (e.id.0, e.transform)).collect();
+            let original_ids: Vec<u64> = before.iter().map(|(id, _)| *id).collect();
+            begin_transform_move(&mut app, true);
+            let copies = app.s.selection.id_list();
+            assert_eq!(app.s.visible_elements().len(), before.len() * 2, "object {object}: every original piece has a copy");
+            assert!(copies.iter().all(|id| !original_ids.contains(id)), "object {object}: the copies are selected");
+            let [a, b, c, d, e, f] = Affine::translate(75.0, 25.0).m;
+            app.s.execute("modify.transform", &json!({"a": a, "b": b, "c": c, "d": d, "e": e, "f": f})).expect("the stage's move command");
+            app.s.end_gesture();
+            let now = app.s.visible_elements();
+            for (id, transform) in before {
+                let original = now.iter().find(|el| el.id.0 == id).expect("the original stays");
+                assert_eq!(original.transform, transform, "object {object}: original {id} did not move");
+            }
+            for id in copies {
+                let copy = now.iter().find(|el| el.id.0 == id).expect("the copy stays");
+                let at = copy.transform.translation();
+                assert!(at.x >= 75.0 && at.y >= 25.0, "object {object}: copy {id} moved with the drag: {at:?}");
+            }
+            app.s.undo().expect("one undo for the duplicate and its move");
+            assert_eq!(app.s.doc, before_doc, "object {object}: one undo restores the whole drawing");
         }
     }
 
@@ -5226,6 +5692,48 @@ mod xf_tests {
     }
 
     #[test]
+    fn alt_rotate_pivots_on_the_opposite_corner_for_each_corner() {
+        // B is [0, 0, 100, 50]: each corner grabbed just outside, with its opposite corner fixed.
+        let cases = [
+            ((0.0, 0.0), (100.0, 50.0), pos2(-12.0, -12.0), pos2(20.0, -40.0)),
+            ((100.0, 0.0), (0.0, 50.0), pos2(112.0, -12.0), pos2(120.0, 35.0)),
+            ((100.0, 50.0), (0.0, 0.0), pos2(112.0, 62.0), pos2(80.0, 95.0)),
+            ((0.0, 50.0), (100.0, 0.0), pos2(-12.0, 62.0), pos2(-20.0, 15.0)),
+        ];
+        for ((gx, gy), (ox, oy), start, cur) in cases {
+            let m = xf_total(XfKind::Rotate, B, start, cur, false, true);
+            assert!(apply(&m, ox, oy).distance(Vec2::new(ox, oy)) < 1e-3, "opposite corner ({ox}, {oy}) stayed fixed");
+            assert!(apply(&m, gx, gy).distance(Vec2::new(gx, gy)) > 1.0, "grabbed corner ({gx}, {gy}) moved");
+            let expected = (cur.y - oy).atan2(cur.x - ox) - (start.y - oy).atan2(start.x - ox);
+            let diff = (m.decompose().rotation - expected + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            assert!(diff.abs() < 1e-3, "angle matched sweep about ({ox}, {oy}): got {}, expected {expected}", m.decompose().rotation);
+        }
+        // Without Alt, a given transformation point stays fixed; with Alt, the opposite corner wins.
+        let custom = pos2(20.0, 10.0);
+        let plain = xf_total_about(XfKind::Rotate, B, Some(custom), pos2(112.0, 62.0), pos2(80.0, 95.0), false, false);
+        assert!(apply(&plain, custom.x, custom.y).distance(Vec2::new(custom.x, custom.y)) < 1e-3, "custom pivot stays fixed without Alt");
+        assert!(apply(&plain, 0.0, 0.0).distance(Vec2::new(0.0, 0.0)) > 1.0, "corner moves without Alt");
+        let with_alt = xf_total_about(XfKind::Rotate, B, Some(custom), pos2(112.0, 62.0), pos2(80.0, 95.0), false, true);
+        assert!(apply(&with_alt, 0.0, 0.0).distance(Vec2::new(0.0, 0.0)) < 1e-3, "opposite corner stays fixed with Alt");
+        assert!(apply(&with_alt, custom.x, custom.y).distance(Vec2::new(custom.x, custom.y)) > 1.0, "custom pivot moves with Alt");
+    }
+
+    #[test]
+    fn alt_shift_rotate_snaps_about_the_opposite_corner() {
+        let start = pos2(112.0, 62.0);
+        let cur = pos2(80.0, 105.0);
+        let m = xf_total(XfKind::Rotate, B, start, cur, true, true);
+        assert!(apply(&m, 0.0, 0.0).distance(Vec2::new(0.0, 0.0)) < 1e-3, "opposite corner stays fixed");
+        assert!(apply(&m, 100.0, 50.0).distance(Vec2::new(100.0, 50.0)) > 1.0, "grabbed corner moves");
+        let angle = m.decompose().rotation.to_degrees();
+        assert!(angle.abs() > 1.0, "snapped to a non-zero step: {angle}");
+        assert!((angle / 15.0 - (angle / 15.0).round()).abs() < 1e-3, "snapped to 15°: {angle}");
+        let raw = ((cur.y.atan2(cur.x) - start.y.atan2(start.x)).to_degrees() / 15.0).round() * 15.0;
+        let diff = (angle - raw + 180.0).rem_euclid(360.0) - 180.0;
+        assert!(diff.abs() < 1e-3, "snapped angle {angle} matched {raw}");
+    }
+
+    #[test]
     fn dragging_the_top_edge_shears_sideways_about_the_bottom_edge() {
         // B is 100 x 50: dragging the top edge 10 right moves the top edge 10 right.
         let m = xf_total(XfKind::Skew { hx: 0, hy: -1 }, B, pos2(50.0, 0.0), pos2(60.0, 0.0), false, false);
@@ -5305,7 +5813,7 @@ mod pasteboard_tests {
         covered_once(&clipped, z, [0.0, 0.0, 1280.0, 720.0]);
     }
 
-    fn drag_across_stage_edge(app: &mut App, ctx: &egui::Context) {
+    fn drag_across_stage_edge(app: &mut App, ctx: &egui::Context, gpu: bool) {
         use egui::{Event, PointerButton};
         use std::time::{Duration, Instant};
 
@@ -5326,7 +5834,7 @@ mod pasteboard_tests {
         let started = Instant::now();
         loop {
             frame(app, vec![]);
-            if app.stage_cache.ready.0 == app.stage_cache.ready.1 && app.stage_cache.drawn_by.as_ref().is_some_and(|(used_gpu, _)| !used_gpu) {
+            if app.stage_cache.ready.0 == app.stage_cache.ready.1 && app.stage_cache.drawn_by.as_ref().is_some_and(|(used_gpu, _)| *used_gpu == gpu) {
                 break;
             }
             assert!(started.elapsed() < Duration::from_secs(90), "stage renderer did not start");
@@ -5350,6 +5858,8 @@ mod pasteboard_tests {
             frame(app, vec![]);
             let steps = app.s.history_len();
             let mut previous_exterior = None;
+            let mut frame_ms = Vec::new();
+            let mut pending_frames = 0;
             for (x, y) in [(8.0, 130.0), (230.0, 285.0), (8.0, 380.0), (220.0, 220.0)] {
                 let from = app.s.selection_bounds().center();
                 let from = at(from.x, from.y);
@@ -5359,18 +5869,23 @@ mod pasteboard_tests {
                 frame(app, vec![button(from, true)]);
                 app.prefs.render_mode = RenderMode::Auto;
                 for fraction in [0.25, 0.5, 0.75, 1.0] {
+                    let now = Instant::now();
                     frame(app, vec![Event::PointerMoved(from.lerp(to, fraction))]);
+                    frame_ms.push(now.elapsed().as_secs_f64() * 1000.0);
+                    pending_frames += usize::from(app.stage_cache.ready.0 < app.stage_cache.ready.1);
                 }
                 // Settle each drag so we can inspect the rendered exterior tile.
                 app.prefs.render_mode = RenderMode::Immediate;
                 frame(app, vec![button(to, false)]);
-                assert_eq!(app.s.selection.len(), 1);
+                assert!(!app.s.array_preview_active() && app.s.selection.len() == 1);
                 assert!((app.s.selection_bounds().center().x - x).abs() < 2.0, "{label}: drag did not reach {x}");
                 let slot = app.stage_cache.tiles.iter().enumerate().filter(|(_, t)| exterior(t)).max_by_key(|(_, t)| t.used).unwrap().0;
                 let tile = &app.stage_cache.tiles[slot];
-                let image = app.stage_cache.service.as_ref().unwrap().wait_for(tile.key, 1000).unwrap();
-                assert!(!image.gpu, "{label}: {:?}", image.fallback);
-                assert_eq!(image.rgba_premul.as_chunks::<4>().0.iter().any(|px| px[3] != 0), x < 10.0, "{label}: exterior tile at x={x}");
+                let image = app.stage_cache.service.as_ref().unwrap().cached(tile.key).unwrap();
+                assert_eq!(image.gpu, gpu, "{label}: {:?}", image.fallback);
+                if !gpu {
+                    assert_eq!(image.rgba_premul.as_chunks::<4>().0.iter().any(|px| px[3] != 0), x < 10.0, "{label}: exterior tile at x={x}");
+                }
                 if x < 10.0 {
                     previous_exterior = Some(app.stage_cache.tiles.swap_remove(slot));
                 }
@@ -5381,6 +5896,9 @@ mod pasteboard_tests {
             assert_ne!(app.s.doc, after);
             app.s.redo().unwrap();
             assert_eq!(app.s.doc, after);
+            frame_ms.sort_by(f64::total_cmp);
+            eprintln!("{label} ({}) Auto pointer frames p50 {:.2} ms, max {:.2} ms, tiles pending on {pending_frames}/16",
+                if gpu { "GPU" } else { "CPU" }, frame_ms[8], frame_ms[15]);
 
             // Present the previous crossing and the new position as a partial view.
             // A settled view drops the previous textures, so keep one real tile from
@@ -5417,7 +5935,20 @@ mod pasteboard_tests {
         let ctx = egui::Context::default();
         let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
         app.prefs.stage_renderer = crate::prefs::StageRenderer::Cpu;
-        drag_across_stage_edge(&mut app, &ctx);
+        drag_across_stage_edge(&mut app, &ctx, false);
+    }
+
+    #[cfg(gpu_stage)]
+    #[test]
+    #[ignore = "requires a native hardware GPU"]
+    fn ordinary_gpu_stage_drag_does_not_paint_old_pasteboard_fragments() {
+        let textures = crate::array_panel::test_window_device();
+        eprintln!("{} ({:?})", textures.adapter.get_info().name, textures.adapter.get_info().backend);
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.stage_cache.gpu.set_window_device(Some(&textures));
+        app.prefs.stage_renderer = crate::prefs::StageRenderer::Gpu;
+        drag_across_stage_edge(&mut app, &ctx, true);
     }
 
     #[test]
@@ -5492,6 +6023,76 @@ mod pasteboard_tests {
 
 
     #[test]
+    fn complete_stage_view_keeps_a_reused_array_tile_across_picture_sets() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+        let mut s = anicraft_engine::Session::default();
+        s.doc.stage.width = 2 * TILE;
+        s.doc.stage.height = 256;
+        s.aids.show_grid = false;
+        // The right tile has artwork that the Array never touches.
+        s.execute("draw.rect", &json!({"x": 620, "y": 80, "w": 60, "h": 40, "fill": "#ff0000", "stroke": null})).unwrap();
+        s.execute("draw.rect", &json!({"x": 100, "y": 80, "w": 24, "h": 14, "fill": "#0000ff", "stroke": null})).unwrap();
+        s.execute("modify.convert_to_symbol", &json!({"name": "Array source"})).unwrap();
+        let mut app = App::with_context(&ctx, s, Some(std::path::PathBuf::from("unused.png")));
+        app.prefs.stage_renderer = crate::prefs::StageRenderer::Cpu;
+        app.prefs.render_mode = RenderMode::Immediate;
+        app.view.fit = false;
+        app.view.zoom = 1.0;
+        app.view.clip_to_stage = true;
+        app.stage_cache.service = Some(RenderService::without_thread(32 * 1024 * 1024));
+
+        let frame = |app: &mut App, needed| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 640.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| show(app, ui));
+            out.textures_delta.clear();
+            assert_eq!(app.stage_cache.ready, (needed, needed), "all visible jobs were ready before picture-set pruning");
+            out
+        };
+        let painted = |out: &egui::FullOutput, id| out.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id)
+        });
+        let right = |app: &App| app.stage_cache.tiles.iter().find(|t| t.rect[0] == TILE as f32).map(|t| (t.key, t.set, t.tex.id()));
+
+        frame(&mut app, 2);
+        let ordinary = right(&app).unwrap();
+        app.s.execute("element.translate", &json!({"dx": 8, "dy": 0})).unwrap();
+        let edited = frame(&mut app, 2);
+        let updated = right(&app).unwrap();
+        assert_ne!(updated.0, ordinary.0, "ordinary tiles are keyed by document state");
+        assert!(painted(&edited, updated.2));
+        assert!(app.stage_cache.tiles.iter().all(|t| t.set != ordinary.1), "prune obsolete ordinary textures");
+
+        let mut params = json!({"mode": "linear", "count": 3, "start_x": 120, "start_y": 100, "dx": 32, "dy": 0});
+        app.s.preview_array(&params).unwrap();
+        frame(&mut app, 2);
+        let generation = app.s.array_translation_generation().unwrap();
+        let reused = right(&app).unwrap();
+        for dx in [72, 110] {
+            let state = app.s.state;
+            let left = app.stage_cache.tiles.iter().find(|t| t.rect[0] == 0.0).unwrap().key;
+            params["dx"] = json!(dx);
+            app.s.preview_array(&params).unwrap();
+            assert_ne!(app.s.state, state);
+            assert_eq!(app.s.array_translation_generation(), Some(generation));
+            let edited = frame(&mut app, 2);
+            let changed = app.stage_cache.tiles.iter().find(|t| t.rect[0] == 0.0).unwrap();
+            assert_ne!(changed.key, left, "the tile intersecting moved copies needs a new key");
+            assert_ne!(changed.set, reused.1, "the visible jobs now belong to a newer picture set");
+            assert!(painted(&edited, changed.tex.id()), "the edited tile must be painted");
+            assert!(painted(&edited, reused.2), "the ready right tile must be painted even though its set is older");
+            assert_eq!(right(&app), Some(reused));
+            assert_eq!(app.stage_cache.tiles.len(), app.stage_cache.ready.1, "superseded textures must be pruned");
+        }
+
+        // A pan that hides the right tile ends its cross-set retention.
+        app.view.pan.x += 700.0;
+        let panned = frame(&mut app, 1);
+        assert!(!painted(&panned, reused.2));
+        assert!(right(&app).is_none());
+    }
+
+    #[test]
     fn ordinary_stage_grid_off_keeps_one_placeholder_until_opaque_replacement() {
         let ctx = egui::Context::default();
         ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
@@ -5532,7 +6133,7 @@ mod pasteboard_tests {
         let mut older = anicraft_engine::render_service::render_job(&make_job_for(0, pic.state, &pic.doc, pic.frame, transparent.view, None));
         assert!(older.rgba_premul.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
         older.key = !older.key;
-        assert!(app.stage_cache.upload(&ctx, &older, &transparent, &[]).is_none());
+        assert!(app.stage_cache.upload(&ctx, &older, &transparent, &[], false).is_none());
         let duplicate_id = app.stage_cache.tiles.last().unwrap().tex.id();
 
         app.s.execute("view.grid_set", &json!({"show": false})).unwrap();
@@ -5589,7 +6190,7 @@ mod pasteboard_tests {
                 let size = if pixels.len() == 1 { [1, 1] } else { [2, 2] };
                 let tex = ctx.load_texture("stage overlap fixture", egui::ColorImage::new(size, pixels), egui::TextureOptions::NEAREST);
                 app.stage_cache.tiles.push(TileTex {
-                    key, set: 0, rect: spec.rect, scale: spec.view.transform.m[0], opaque: spec.opaque(),
+                    key, frame: 0, set: 0, rect: spec.rect, scale: spec.view.transform.m[0], opaque: spec.opaque(), array: false,
                     tex: TileImage::Uploaded(tex), used: key,
                 });
             };
@@ -5829,6 +6430,106 @@ mod pointer_tests {
         (app, ctx, move |x, y| origin + vec2(x, y) * zoom)
     }
 
+    /// #343 (P-017): the first click that takes one piece of raw artwork with others joined to it
+    /// says in the status bar that a double-click takes them all; later clicks don't say it again,
+    /// and a click on artwork that is one piece never says it.
+    #[test]
+    fn the_first_click_on_one_raw_piece_says_a_double_click_takes_the_rest() {
+        let (mut app, ctx, at) = scene();
+        let mut t = 1.0;
+        // A click, well apart from the one before so it is never a double-click.
+        let mut click = |app: &mut App, p: Pos2| {
+            t += 2.0;
+            run_frame(&ctx, app, t, vec![Event::PointerMoved(p)]);
+            run_frame(&ctx, app, t + 0.05, vec![button(p, true)]);
+            run_frame(&ctx, app, t + 0.1, vec![button(p, false)]);
+            run_frame(&ctx, app, t + 0.15, Vec::new());
+        };
+        let said = |app: &App| app.status.as_ref().is_some_and(|s| s.text.contains("Double-click"));
+        assert!(!app.prefs.pieces_hint_shown);
+        // A drawing object is one piece: no hint.
+        app.run("draw.rect", json!({"x": 400, "y": 300, "w": 60, "h": 40, "fill": "#00ff00", "stroke": "#000000", "stroke_width": 3, "object": true}));
+        app.run("edit.deselect", json!({}));
+        app.status = None;
+        click(&mut app, at(430.0, 320.0));
+        assert_eq!(app.s.selection.len(), 1, "the object is selected");
+        assert!(!said(&app) && !app.prefs.pieces_hint_shown, "one piece: nothing to say");
+        // The raw rectangle's fill alone: the hint, once.
+        click(&mut app, at(200.0, 160.0));
+        assert_eq!(app.s.selection.len(), 1, "a click takes the fill alone");
+        assert!(said(&app), "the hint: {:?}", app.status.as_ref().map(|s| &s.text));
+        assert!(app.prefs.pieces_hint_shown);
+        app.status = None;
+        app.run("edit.deselect", json!({}));
+        click(&mut app, at(200.0, 160.0));
+        assert!(!said(&app), "said once only");
+    }
+
+    /// #343 (P-017): at high zoom, `element.pick` (fixed tolerance 2) can pick a raw outline side
+    /// at a point where the double-click slop misses it (or hits the fill underneath). The hint
+    /// stays quiet there and waits for a click a double-click would match.
+    #[test]
+    fn pieces_hint_waits_when_double_click_slop_would_miss_at_high_zoom() {
+        let (mut app, ctx, _) = scene();
+        let size = vec2(app.s.doc.stage.width as f32, app.s.doc.stage.height as f32);
+        app.view.zoom = 10.0;
+        // Centre the view on the top edge of the raw rectangle (x: 100..300, y: 100, stroke 3).
+        app.view.pan = (size * 0.5 - vec2(200.0, 100.0)) * app.view.zoom;
+        run_frame(&ctx, &mut app, 0.5, Vec::new());
+        let ppp = ctx.pixels_per_point();
+        let raw = app.stage_cache.canvas.center() + app.view.pan - size * app.view.zoom * 0.5;
+        let origin = pos2((raw.x * ppp).round() / ppp, (raw.y * ppp).round() / ppp);
+        let zoom = app.view.zoom;
+        let at = move |x: f32, y: f32| origin + vec2(x, y) * zoom;
+        let mut t = 1.0;
+        let mut click = |app: &mut App, p: Pos2| {
+            t += 2.0;
+            run_frame(&ctx, app, t, vec![Event::PointerMoved(p)]);
+            run_frame(&ctx, app, t + 0.05, vec![button(p, true)]);
+            run_frame(&ctx, app, t + 0.1, vec![button(p, false)]);
+            run_frame(&ctx, app, t + 0.15, Vec::new());
+        };
+        let said = |app: &App| app.status.as_ref().is_some_and(|s| s.text.contains("Double-click"));
+        // 2.5 stage units outside the top edge: inside `element.pick` (1.5 + 2.0), outside
+        // `double_click_slop(10.0)` (1.5 + 0.3).
+        assert!(app.s.hit_test(Vec2::new(200.0, 97.5), double_click_slop(zoom)).is_none());
+        click(&mut app, at(200.0, 97.5));
+        assert_eq!(app.s.selection.len(), 1, "element.pick still selects the outline side");
+        assert!(!said(&app) && !app.prefs.pieces_hint_shown, "double-click would miss: no hint");
+        // 2.5 stage units inside the top edge: `element.pick` takes the outline side, while
+        // `double_click_slop` misses the outline and hits the fill underneath (a different piece).
+        app.run("edit.deselect", json!({}));
+        click(&mut app, at(200.0, 102.5));
+        assert_eq!(app.s.selection.len(), 1, "element.pick selects the outline side");
+        assert!(!said(&app) && !app.prefs.pieces_hint_shown, "double-click would hit a different piece: no hint");
+        // Squarely on the outline side: double-click hits the same piece, so the hint shows.
+        app.run("edit.deselect", json!({}));
+        click(&mut app, at(200.0, 100.0));
+        assert_eq!(app.s.selection.len(), 1, "the outline side is selected");
+        assert!(said(&app), "the hint: {:?}", app.status.as_ref().map(|s| &s.text));
+        assert!(app.prefs.pieces_hint_shown);
+    }
+
+    /// #343 (P-017): if a GPU notice replaces the status bar in the same `stage::show` call that
+    /// set the raw-pieces hint (after the status bar already drew), `pieces_hint_shown` rolls back
+    /// so a later click can show it. A notice on a later frame leaves it set.
+    #[test]
+    fn gpu_notice_in_the_same_frame_rolls_back_pieces_hint_shown() {
+        let (mut app, _ctx, _at) = scene();
+        let said = |app: &App| app.status.as_ref().is_some_and(|s| s.text.contains("Double-click"));
+        app.run("element.pick", json!({"x": 200.0, "y": 160.0, "add": false}));
+        let set_this_frame = pieces_hint(&mut app, pos2(200.0, 160.0), 1.0);
+        assert!(set_this_frame && app.prefs.pieces_hint_shown && said(&app));
+        show_gpu_notice(&mut app, &crate::gpu_stage::Notice::Stopped { retry_in: Some(3.0) }, set_this_frame);
+        assert!(!app.prefs.pieces_hint_shown, "unseen hint must roll back so a later click can show it");
+        assert!(app.status.as_ref().is_some_and(|s| s.error && !s.text.contains("Double-click")));
+        // A later click shows the hint again; a GPU notice on a subsequent frame keeps it shown.
+        let set_again = pieces_hint(&mut app, pos2(200.0, 160.0), 1.0);
+        assert!(set_again && app.prefs.pieces_hint_shown && said(&app));
+        show_gpu_notice(&mut app, &crate::gpu_stage::Notice::Back, false);
+        assert!(app.prefs.pieces_hint_shown, "a notice on a later frame does not reset an already-seen hint");
+    }
+
     /// #194: with Free Transform, just outside a corner of the box the pointer is the app's own
     /// rotate cursor (the system one is hidden and a curved arrow is drawn), not the shortcut
     /// arrow that hid the rotate zone; on the corner it is the scale cursor.
@@ -5919,6 +6620,111 @@ mod pointer_tests {
         assert_eq!(steps(&app), undo + 1);
     }
 
+    /// #629: holding Alt while rotating with Free Transform turns the selection about the corner
+    /// opposite the one grabbed, and commits that same pivot through `modify.transform`.
+    #[test]
+    fn alt_rotate_drag_on_stage_pivots_on_the_opposite_corner() {
+        let (mut app, ctx, at) = scene();
+        app.run("edit.select_all", json!({}));
+        app.run("edit.delete", json!({}));
+        app.run("draw.rect", json!({"x": 300, "y": 200, "w": 200, "h": 100, "fill": "#3366ff", "stroke": null, "object": true}));
+        app.run("modify.convert_to_symbol", json!({"name": "Card"}));
+        app.tool = Tool::Transform;
+        let mut t = 2.0;
+        let mut frame = |app: &mut App, modifiers: Modifiers, events: Vec<Event>| {
+            t += 0.05;
+            let mut all = vec![Event::ModifiersChanged(modifiers)];
+            all.extend(events);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events: all, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, Modifiers::NONE, Vec::new());
+        let instance = |app: &App| app.s.selected_elements().first().map(|(_, e)| e.transform).expect("the instance is selected");
+        let box_of = |app: &App| crate::xform::frame(app).expect("a selection has a box");
+        let before_box = box_of(&app);
+        let [_, tr, _, bl] = before_box.corners();
+        let outside = tr + (tr - before_box.handle(0, 0)).normalized() * (14.0 / app.view.zoom);
+        let (a, b) = (at(outside.x, outside.y), at(outside.x + 40.0, outside.y + 120.0));
+        let (before, undo) = (instance(&app).decompose(), app.s.history().undo_len());
+        frame(&mut app, Modifiers::ALT, vec![Event::PointerMoved(a)]);
+        frame(&mut app, Modifiers::ALT, vec![Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT }]);
+        for i in 1..=5 {
+            frame(&mut app, Modifiers::ALT, vec![Event::PointerMoved(a + (b - a) * (i as f32 / 5.0))]);
+        }
+        frame(&mut app, Modifiers::ALT, vec![Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT }]);
+        frame(&mut app, Modifiers::NONE, Vec::new());
+        let after = instance(&app).decompose();
+        let after_box = box_of(&app);
+        assert!((after.rotation - before.rotation).abs().to_degrees() > 5.0, "rotated with Alt: {before:?} to {after:?}");
+        assert!(after_box.corners()[3].distance(bl) < 1.0, "opposite corner stayed fixed: {:?} vs {bl:?}", after_box.corners()[3]);
+        assert!(after_box.corners()[1].distance(tr) > 5.0, "grabbed corner moved: {:?} vs {tr:?}", after_box.corners()[1]);
+        assert_eq!(app.s.history().undo_len(), undo + 1, "one undo step");
+    }
+
+    /// #629: in Center or Registration mode, Alt while rotating still turns each object about its
+    /// own point even past `MAX_ORIGIN_MARKS`, so the overlay must not jump to the opposite corner.
+    #[test]
+    fn alt_rotate_pivot_overlay_respects_origin_mode_past_marker_limit() {
+        let (mut app, ctx, at) = scene();
+        app.run("edit.select_all", json!({}));
+        app.run("edit.delete", json!({}));
+        app.s.begin_gesture("setup");
+        for i in 0..=MAX_ORIGIN_MARKS {
+            let (x, y) = (100 + (i % 25) * 12, 100 + (i / 25) * 10);
+            let _ = app.s.execute("draw.rect", &json!({"x": x, "y": y, "w": 8, "h": 6, "fill": "#3366ff", "stroke": null, "object": true}));
+        }
+        app.s.end_gesture();
+        app.run("edit.select_all", json!({}));
+        assert!(app.s.selection.len() > MAX_ORIGIN_MARKS);
+        app.tool = Tool::Transform;
+        let mut t = 2.0;
+        let mut frame = |app: &mut App, modifiers: Modifiers, events: Vec<Event>| {
+            t += 0.05;
+            let mut all = vec![Event::ModifiersChanged(modifiers)];
+            all.extend(events);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events: all, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Circle(c) if (c.radius - 4.0).abs() < 1e-3 && c.fill == Color32::WHITE && c.stroke == Stroke::new(1.0, T.selection) => Some(c.center),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        frame(&mut app, Modifiers::NONE, Vec::new());
+
+        let mut alt_drag_marks = |app: &mut App, mode: anicraft_engine::TransformOrigin| {
+            app.run("modify.transform_origin", json!({"mode": mode.key()}));
+            frame(app, Modifiers::NONE, Vec::new());
+            let before_box = crate::xform::frame(app).expect("a selection has a box");
+            let [_, tr, _, bl] = before_box.corners();
+            let outside = tr + (tr - before_box.handle(0, 0)).normalized() * (14.0 / app.view.zoom);
+            let (a, b) = (at(outside.x, outside.y), at(outside.x + 20.0, outside.y + 40.0));
+            frame(app, Modifiers::ALT, vec![Event::PointerMoved(a)]);
+            frame(app, Modifiers::ALT, vec![Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT }]);
+            let marks = frame(app, Modifiers::ALT, vec![Event::PointerMoved(b)]);
+            assert!(matches!(app.drag, Drag::Transform { kind: XfKind::Rotate, .. }), "in rotate drag for {mode:?}");
+            let cur_box = crate::xform::frame(app).expect("a selection has a box");
+            frame(app, Modifiers::ALT, vec![Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT }]);
+            frame(app, Modifiers::NONE, Vec::new());
+            app.run("edit.undo", json!({}));
+            (marks, at(cur_box.point.x, cur_box.point.y), at(bl.x, bl.y))
+        };
+
+        for mode in [anicraft_engine::TransformOrigin::Center, anicraft_engine::TransformOrigin::Registration] {
+            let (marks, box_pt, opp) = alt_drag_marks(&mut app, mode);
+            assert_eq!(marks.len(), 1, "past MAX_ORIGIN_MARKS one fallback mark shows for {mode:?}");
+            assert!(marks[0].distance(box_pt) < marks[0].distance(opp), "{mode:?} must keep the box point, not jump to the opposite corner: mark={:?}, box_pt={box_pt:?}, opp={opp:?}", marks[0]);
+        }
+
+        let (marks, box_pt, opp) = alt_drag_marks(&mut app, anicraft_engine::TransformOrigin::Selection);
+        assert_eq!(marks.len(), 1, "Selection mode shows the opposite-corner pivot");
+        assert!(marks[0].distance(opp) < marks[0].distance(box_pt), "Selection mode shows the opposite corner even past MAX_ORIGIN_MARKS: mark={:?}, box_pt={box_pt:?}, opp={opp:?}", marks[0]);
+    }
+
     /// A double-click: press, release, `gap` seconds, press, release (each its own frame).
     fn double_click(gap: f64) -> App {
         let (mut app, ctx, at) = scene();
@@ -5956,6 +6762,196 @@ mod pointer_tests {
         // Two separate clicks stay two clicks: the fill alone.
         assert_eq!(double_click(0.7).s.selection.len(), 1);
     }
+
+    /// #637: dragging on the stage with Rectangle or Oval while holding Alt centres the drawn
+    /// shape on the press point (twice as wide and high as a plain drag), and Shift+Alt draws a
+    /// centred square or circle.
+    #[test]
+    fn alt_drag_draws_rect_and_oval_centred_on_press_point() {
+        let drag_bounds = |tool: Tool, modifiers: Modifiers| {
+            let (mut app, ctx, at) = scene();
+            app.run("edit.select_all", json!({}));
+            app.run("edit.delete", json!({}));
+            app.s.style.object_drawing = true;
+            app.s.style.snap_objects = false;
+            app.s.style.use_stroke = false;
+            app.tool = tool;
+            let mut t = 1.0;
+            let mut step = |app: &mut App, events: Vec<Event>| {
+                t += 0.05;
+                let mut all = vec![Event::ModifiersChanged(modifiers)];
+                all.extend(events);
+                run_frame(&ctx, app, t, all);
+            };
+            let (a, b) = (at(200.0, 180.0), at(260.0, 210.0));
+            step(&mut app, vec![Event::PointerMoved(a)]);
+            step(&mut app, vec![Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers }]);
+            for i in 1..=4 {
+                step(&mut app, vec![Event::PointerMoved(a + (b - a) * (i as f32 / 4.0))]);
+            }
+            step(&mut app, vec![Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers }]);
+            step(&mut app, Vec::new());
+            app.run("edit.select_all", json!({}));
+            assert_eq!(app.s.selection.len(), 1, "{tool:?} drew one shape");
+            app.s.selection_bounds()
+        };
+        let press = Vec2::new(200.0, 180.0);
+        for tool in [Tool::Rect, Tool::Oval] {
+            let plain = drag_bounds(tool, Modifiers::NONE);
+            let alt = drag_bounds(tool, Modifiers::ALT);
+            let sq = drag_bounds(tool, Modifiers::ALT | Modifiers::SHIFT);
+
+            let plain_c = (plain.min + plain.max) * 0.5;
+            let alt_c = (alt.min + alt.max) * 0.5;
+            let sq_c = (sq.min + sq.max) * 0.5;
+            assert!(plain_c.distance(press) > 10.0, "{tool:?} without Alt is not centred on press: {plain:?}");
+            assert!(alt_c.distance(press) < 1.0, "{tool:?} with Alt is centred on press: {alt_c:?} vs {press:?}");
+            assert!(((alt.max.x - alt.min.x) - 2.0 * (plain.max.x - plain.min.x)).abs() < 1.0, "{tool:?} with Alt is twice as wide: {alt:?} vs {plain:?}");
+            assert!(((alt.max.y - alt.min.y) - 2.0 * (plain.max.y - plain.min.y)).abs() < 1.0, "{tool:?} with Alt is twice as high: {alt:?} vs {plain:?}");
+            assert!(sq_c.distance(press) < 1.0, "{tool:?} with Shift+Alt is centred on press: {sq_c:?} vs {press:?}");
+            assert!(((sq.max.x - sq.min.x) - (sq.max.y - sq.min.y)).abs() < 1.0, "{tool:?} with Shift+Alt has equal width and height: {sq:?}");
+        }
+    }
+    #[test]
+    fn lasso_drag_selects_and_esc_cancels() {
+        let (mut app, ctx, at) = scene();
+        // scene() has a raw rectangle at (100..300, 100..220). Add two drawing objects: one
+        // wholly inside the loop, one outside/crossing.
+        app.run("draw.rect", json!({"x": 400, "y": 120, "w": 30, "h": 30, "fill": "#22aa44", "stroke": null, "object": true}));
+        let inner_obj = app.s.selection.ids().next().expect("inner object");
+        app.run("draw.rect", json!({"x": 460, "y": 120, "w": 80, "h": 80, "fill": "#aa2244", "stroke": null, "object": true}));
+        let outer_obj = app.s.selection.ids().next().expect("outer object");
+        app.run("edit.deselect", json!({}));
+
+        let mut t = 2.0;
+        let mut frame = |app: &mut App, mods: Modifiers, events: Vec<Event>| {
+            t += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events: std::iter::once(Event::ModifiersChanged(mods)).chain(events).collect(), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+        };
+        // L shortcut picks the Lasso tool.
+        frame(&mut app, Modifiers::NONE, vec![Event::Key { key: Key::L, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert_eq!(app.tool, Tool::Lasso);
+
+        // Drag a loop over the right half of the raw rect.
+        let drag_poly = |frame: &mut dyn FnMut(&mut App, Modifiers, Vec<Event>), app: &mut App, pts: &[(f32, f32)], shift: bool| {
+            let mods = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+            let btn = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: mods };
+            let first = at(pts[0].0, pts[0].1);
+            frame(app, mods, vec![Event::PointerMoved(first)]);
+            frame(app, mods, vec![btn(first, true)]);
+            for &(x, y) in &pts[1..] {
+                frame(app, mods, vec![Event::PointerMoved(at(x, y))]);
+            }
+            let last = at(pts[pts.len() - 1].0, pts[pts.len() - 1].1);
+            frame(app, mods, vec![btn(last, false)]);
+            frame(app, Modifiers::NONE, Vec::new());
+        };
+
+        drag_poly(&mut frame, &mut app, &[(200.0, 80.0), (320.0, 80.0), (320.0, 240.0), (200.0, 240.0)], false);
+        assert!(!app.s.selection.is_empty(), "lasso selected cut raw parts");
+        assert!(app.s.visible_elements().len() > 7, "raw rectangle was cut by the lasso");
+        let after_first = app.s.selection.len();
+
+        // Shift-lasso around the inner object adds it without picking the outer one.
+        drag_poly(&mut frame, &mut app, &[(385.0, 105.0), (445.0, 105.0), (445.0, 165.0), (385.0, 165.0)], true);
+        assert!(app.s.selection.len() > after_first);
+        assert!(app.s.selection.has_id(inner_obj), "inner object added");
+        assert!(!app.s.selection.has_id(outer_obj), "outer object not picked");
+        let before_esc = app.s.selection.clone();
+
+        // Esc during a drag cancels it without changing the selection.
+        let p0 = at(10.0, 10.0);
+        frame(&mut app, Modifiers::NONE, vec![Event::PointerMoved(p0)]);
+        frame(&mut app, Modifiers::NONE, vec![button(p0, true)]);
+        frame(&mut app, Modifiers::NONE, vec![Event::PointerMoved(at(60.0, 10.0))]);
+        frame(&mut app, Modifiers::NONE, vec![Event::PointerMoved(at(60.0, 60.0))]);
+        assert_eq!(app.drag, Drag::Lasso);
+        frame(&mut app, Modifiers::NONE, vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert_eq!(app.drag, Drag::None);
+        assert!(app.lasso.is_empty());
+        frame(&mut app, Modifiers::NONE, vec![button(at(60.0, 60.0), false)]);
+        frame(&mut app, Modifiers::NONE, Vec::new());
+        assert_eq!(app.s.selection, before_esc, "cancelled lasso leaves selection untouched");
+
+        // A click without dragging on empty stage clears the selection.
+        let empty = at(20.0, 20.0);
+        frame(&mut app, Modifiers::NONE, vec![Event::PointerMoved(empty)]);
+        frame(&mut app, Modifiers::NONE, vec![button(empty, true)]);
+        frame(&mut app, Modifiers::NONE, vec![button(empty, false)]);
+        frame(&mut app, Modifiers::NONE, Vec::new());
+        assert!(app.s.selection.is_empty(), "click on empty stage clears selection");
+    }
+
+    #[test]
+    fn lasso_reconciles_with_edit_multiple_frames_selection() {
+        let (mut app, ctx, at) = scene();
+        // Two keyframes with the raw rectangle at (100..300, 100..220), then Edit Multiple Frames on.
+        app.run("timeline.goto", json!({"frame": 2}));
+        app.run("timeline.insert_keyframe", json!({}));
+        app.run("timeline.goto", json!({"frame": 0}));
+        crate::onion::toggle_edit_multiple(&mut app);
+        crate::onion::select_all(&mut app);
+        assert!(crate::onion::editing(&app));
+        assert!(!app.onion_ui.sel.is_empty() && app.s.selection.is_empty());
+
+        let mut t = 2.0;
+        let mut frame = |app: &mut App, mods: Modifiers, events: Vec<Event>| {
+            t += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events: std::iter::once(Event::ModifiersChanged(mods)).chain(events).collect(), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+        };
+        let drag_poly = |frame: &mut dyn FnMut(&mut App, Modifiers, Vec<Event>), app: &mut App, pts: &[(f32, f32)]| {
+            let btn = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let first = at(pts[0].0, pts[0].1);
+            frame(app, Modifiers::NONE, vec![Event::PointerMoved(first)]);
+            frame(app, Modifiers::NONE, vec![btn(first, true)]);
+            for &(x, y) in &pts[1..] {
+                frame(app, Modifiers::NONE, vec![Event::PointerMoved(at(x, y))]);
+            }
+            let last = at(pts[pts.len() - 1].0, pts[pts.len() - 1].1);
+            frame(app, Modifiers::NONE, vec![btn(last, false)]);
+            frame(app, Modifiers::NONE, Vec::new());
+        };
+
+        // Pick Lasso and drag over the right half of the raw rectangle.
+        frame(&mut app, Modifiers::NONE, vec![Event::Key { key: Key::L, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert_eq!(app.tool, Tool::Lasso);
+        drag_poly(&mut frame, &mut app, &[(200.0, 80.0), (320.0, 80.0), (320.0, 240.0), (200.0, 240.0)]);
+        assert!(app.onion_ui.sel.is_empty(), "lasso clears multi-frame selection");
+        assert!(!app.s.selection.is_empty(), "lasso selection is active");
+        for id in ["edit.delete", "edit.cut", "edit.copy"] {
+            assert_ne!(crate::onion::enabled(&app, id), Some(false), "{id} stays enabled for the lasso selection");
+        }
+
+        // Arrow keys nudge the lasso selection while Edit Multiple Frames is on.
+        let before = app.s.selection_bounds();
+        frame(&mut app, Modifiers::NONE, vec![Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        let after = app.s.selection_bounds();
+        assert!(after.min.x > before.min.x, "arrow key moved lasso selection: {before:?} -> {after:?}");
+
+        // Copy and Delete act on the lasso selection on the playhead.
+        app.invoke("edit.copy");
+        assert!(!app.s.clipboard.is_empty(), "copy took the lasso selection");
+        let count_before_delete = app.s.visible_elements().len();
+        app.invoke("edit.delete");
+        assert!(app.s.visible_elements().len() < count_before_delete, "delete removed the lasso selection");
+        assert!(app.s.selection.is_empty() && app.onion_ui.sel.is_empty());
+
+        // Restore, Lasso again, then run a multi-frame marquee: only the marquee selection stays.
+        app.invoke("edit.undo");
+        app.invoke("edit.undo");
+        drag_poly(&mut frame, &mut app, &[(200.0, 80.0), (320.0, 80.0), (320.0, 240.0), (200.0, 240.0)]);
+        assert!(!app.s.selection.is_empty());
+        crate::onion::marquee(&mut app, pos2(50.0, 50.0), pos2(350.0, 260.0), false);
+        assert!(app.s.selection.is_empty(), "multi-frame marquee clears earlier lasso selection");
+        assert!(!app.onion_ui.sel.is_empty(), "multi-frame marquee populated onion_ui.sel");
+        app.invoke("edit.delete");
+        assert!(app.s.visible_elements().is_empty(), "delete removed marqueed artwork across frames");
+        assert!(app.s.selection.is_empty() && app.onion_ui.sel.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -5981,5 +6977,13 @@ mod hide_edges_tests {
         assert!(!app.s.selection.is_empty(), "the drawing is still selected");
         app.tool = Tool::Transform;
         assert!(marks(&mut app) > 0, "Free Transform still shows its handles");
+    }
+}
+
+/// The stage colour as shown: the swatch under the pointer while one is previewed (#436).
+fn stage_colour(app: &App) -> anicraft_engine::doc::Rgba {
+    match app.s.paint_preview {
+        Some(anicraft_engine::paint_preview::PaintPreview::Stage(c)) => c,
+        _ => app.s.doc.stage.background,
     }
 }

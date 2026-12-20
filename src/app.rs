@@ -14,6 +14,7 @@ use std::path::PathBuf;
 pub enum Tool {
     Select,
     Subselect,
+    Lasso,
     Transform,
     /// Asset Warp (ADR 0079): pins on shapes and bitmaps that bend them.
     Warp,
@@ -29,6 +30,10 @@ pub enum Tool {
     Eraser,
     Rect,
     Oval,
+    /// Rectangle Primitive (ADR 0142): a rectangle whose corner radii stay editable.
+    RectPrimitive,
+    /// Oval Primitive (ADR 0142): an oval whose angles and inner radius stay editable.
+    OvalPrimitive,
     Star,
     Line,
     PaintBucket,
@@ -71,12 +76,18 @@ impl GapSize {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 24] = [Tool::Select, Tool::Subselect, Tool::Transform, Tool::Warp, Tool::GradientTransform, Tool::Width, Tool::Bone, Tool::Bind, Tool::Pen, Tool::Text, Tool::Pencil, Tool::Brush, Tool::PaintBrush, Tool::Eraser, Tool::Rect, Tool::Oval, Tool::Star, Tool::Line, Tool::PaintBucket, Tool::InkBottle, Tool::Eyedropper, Tool::Camera, Tool::Hand, Tool::Zoom];
+    /// The tools that draw into the box a drag makes (Shift: equal sides, Alt: from the centre).
+    pub fn draws_box(self) -> bool {
+        matches!(self, Tool::Rect | Tool::Oval | Tool::RectPrimitive | Tool::OvalPrimitive)
+    }
+
+    pub const ALL: [Tool; 27] = [Tool::Select, Tool::Subselect, Tool::Lasso, Tool::Transform, Tool::Warp, Tool::GradientTransform, Tool::Width, Tool::Bone, Tool::Bind, Tool::Pen, Tool::Text, Tool::Pencil, Tool::Brush, Tool::PaintBrush, Tool::Eraser, Tool::Rect, Tool::Oval, Tool::RectPrimitive, Tool::OvalPrimitive, Tool::Star, Tool::Line, Tool::PaintBucket, Tool::InkBottle, Tool::Eyedropper, Tool::Camera, Tool::Hand, Tool::Zoom];
 
     pub fn label(self) -> &'static str {
         match self {
             Tool::Select => tr_noop!("Selection"),
             Tool::Subselect => tr_noop!("Subselection"),
+            Tool::Lasso => tr_noop!("Lasso"),
             Tool::Transform => tr_noop!("Free Transform"),
             Tool::Warp => tr_noop!("Asset Warp"),
             Tool::GradientTransform => tr_noop!("Gradient Transform"),
@@ -91,6 +102,8 @@ impl Tool {
             Tool::Eraser => tr_noop!("Eraser"),
             Tool::Rect => tr_noop!("Rectangle"),
             Tool::Oval => tr_noop!("Oval"),
+            Tool::RectPrimitive => tr_noop!("Rectangle Primitive"),
+            Tool::OvalPrimitive => tr_noop!("Oval Primitive"),
             Tool::Star => tr_noop!("PolyStar"),
             Tool::Line => tr_noop!("Line"),
             Tool::PaintBucket => tr_noop!("Paint Bucket"),
@@ -106,6 +119,7 @@ impl Tool {
         match self {
             Tool::Select => Some("V"),
             Tool::Subselect => Some("A"),
+            Tool::Lasso => Some("L"),
             Tool::Transform => Some("Q"),
             Tool::Warp => Some("Shift+Q"),
             Tool::GradientTransform => Some("F"),
@@ -120,6 +134,7 @@ impl Tool {
             Tool::Eraser => Some("E"),
             Tool::Rect => Some("R"),
             Tool::Oval => Some("O"),
+            Tool::RectPrimitive | Tool::OvalPrimitive => None,
             Tool::Star => None,
             Tool::Line => Some("N"),
             Tool::PaintBucket => Some("K"),
@@ -134,7 +149,8 @@ impl Tool {
     pub fn hint(self) -> &'static str {
         match self {
             Tool::Select => tr_noop!("Click to select, drag to move, drag on empty space to marquee-select. Shift adds to the selection."),
-            Tool::Subselect => tr_noop!("Click a shape to show its points; on a merged drawing, the points of everything connected to it. Drag points or handles to reshape (a shared point moves every shape that has it; a smooth point's handles stay in line, Alt moves one alone); drag a line or fill to move everything connected. Shift adds to the point selection, drag on empty space to marquee points, arrow keys nudge them. Double-click an edge to add a point, Delete removes points, and right-click makes a point smooth or a corner. A motion path's points edit the same way (its ends stay), and so does the path of text on a path (the text follows)."),
+            Tool::Subselect => tr_noop!("Click a shape to show its points; on a merged drawing, the points of everything connected to it. Drag points or handles to reshape (a shared point moves every shape that has it; a smooth point's handles stay in line, Alt moves one alone); Alt-drag an anchor to pull out curve handles; drag a line or fill to move everything connected. Shift adds to the point selection, drag on empty space to marquee points, arrow keys nudge them. Double-click an edge to add a point, Delete removes points, and right-click makes a point smooth or a corner. A motion path's points edit the same way (its ends stay), and so does the path of text on a path (the text follows)."),
+            Tool::Lasso => tr_noop!("Drag a freehand loop to select the parts of raw shapes inside it and objects wholly inside it. Shift adds to the selection, Esc cancels. The options change the mode: Polygon selects a straight-sided area from clicked corners, Magic Wand an area of colour in a broken-apart bitmap."),
             Tool::Pen => tr_noop!("Click to place corner points, drag to pull smooth handles (Alt moves one handle, Shift keeps 45° steps). Click the first point to close; Enter, Esc or a double-click finishes. Click the last point to make it a corner, drag from it for a new handle, Alt-drag it to draw its curve again; Backspace removes it. On a selected path: click a point to make it a corner and again to delete it, click the outline to add a point, click an open end to continue it. Ctrl-click a path to select it. Points snap to points and lines while Snap to Objects is on."),
             Tool::Text => tr_noop!("Click to type new text, or click text to edit it. Esc or a click elsewhere finishes. The options set the font, size and colour; double-click text with the Selection tool to edit it too."),
             Tool::Pencil => tr_noop!("Drag to draw freehand. The options bar sets Smooth, Straighten or Ink."),
@@ -146,9 +162,11 @@ impl Tool {
             Tool::Bind => tr_noop!("Shows the points of shapes with bones: a square follows one bone, a triangle several. Click a bone to see the points it moves (filled). Click a point, or drag a box around points, to make them follow only that bone; Shift shares the bone with the ones they follow, Ctrl takes them from it. Turn on Paint Weights in Properties to brush the bone's influence on, off or smooth, shown as a heat map."),
             Tool::Warp => tr_noop!("Click a shape or a bitmap to pin it (the first pin covers it with a warp mesh). Drag a pin to bend the artwork around the other pins; with one pin it moves. Click a pin and press Delete to remove it. A pin moved at another frame keys it, and pins tween."),
             Tool::GradientTransform => tr_noop!("Click a shape with a gradient or bitmap fill to show its handles. Drag the centre to move the fill, the square to change its width, the circle to change its size, the knob to rotate it (Shift: 15° steps) and, on a radial gradient, the triangle to move its focal point. A bitmap fill also has a square for its height and diamonds to skew it. Each drag is one undo step."),
-            Tool::Transform => tr_noop!("Drag a handle to scale (Shift keeps proportions, Alt scales from the centre), a line between handles to skew (Alt skews about the centre), just outside a corner to rotate (Shift snaps 15°), inside to move."),
-            Tool::Rect => tr_noop!("Drag to draw a rectangle. Shift draws a square."),
-            Tool::Oval => tr_noop!("Drag to draw an oval. Shift draws a circle."),
+            Tool::Rect => tr_noop!("Drag to draw a rectangle. Shift draws a square, Alt draws from the centre."),
+            Tool::Oval => tr_noop!("Drag to draw an oval. Shift draws a circle, Alt draws from the centre."),
+            Tool::RectPrimitive => tr_noop!("Drag to draw a rectangle whose corner radii stay editable in Properties after it is drawn. Shift draws a square, Alt draws from the centre."),
+            Tool::OvalPrimitive => tr_noop!("Drag to draw an oval whose start angle, end angle and inner radius stay editable in Properties after it is drawn. Shift draws a circle, Alt draws from the centre."),
+            Tool::Transform => tr_noop!("Drag a handle to scale (Shift keeps proportions, Alt scales from the centre), a line between handles to skew (Alt skews about the centre), just outside a corner to rotate (Shift snaps 15°, Alt rotates about the opposite corner), inside to move."),
             Tool::Star => tr_noop!("Drag from the centre to draw a star or a polygon (Shape in the options)."),
             Tool::Line => tr_noop!("Drag to draw a line. Shift snaps to 45°."),
             Tool::PaintBucket => tr_noop!("Click inside an outline to fill it (on the layer's lines), or on a fill to recolour it. The gap size closes small openings."),
@@ -245,6 +263,8 @@ pub enum Drag {
     /// pointer to the point. The points that move are `App::raw_points`.
     RawPoint { at: egui::Pos2, off: egui::Vec2 },
     Marquee { start: egui::Pos2, cur: egui::Pos2 },
+    /// Lasso tool (issue #515): freehand loop selection; stage-space points are in `App::lasso`.
+    Lasso,
     /// Edit Multiple Frames (ADR 0047): moving the selection on every keyframe it is on, the
     /// pointer at `last` last frame; or a marquee over them.
     MultiMove { last: egui::Pos2 },
@@ -258,6 +278,8 @@ pub enum Drag {
     /// Subselection: dragging handle `slot` of segment `cmd` of raw shape `id` (ADR 0042); the
     /// pointer was at `last` last frame.
     RawHandle { id: anicraft_engine::doc::ElementId, cmd: usize, slot: u8, last: egui::Pos2 },
+    /// Subselection: Alt-dragging from an anchor to pull out mirrored curve handles.
+    PullHandle { target: crate::pathtools::PullTarget, anchor: anicraft_engine::geom::Vec2, moved: bool },
     /// Subselection: marquee over the selected shapes' anchors.
     PointMarquee { start: egui::Pos2, cur: egui::Pos2 },
     /// Pencil stroke; the samples are in `App::pencil`.
@@ -276,6 +298,9 @@ pub enum Drag {
     /// Envelope (ADR 0080): dragging boundary handle `index` of the mesh `mesh` (as it was when
     /// the drag began at stage point `press`).
     Envelope { index: usize, mesh: anicraft_engine::geom::envelope::Mesh, press: anicraft_engine::geom::Vec2 },
+    /// Distort (ADR 0142): dragging handle `index` (0 to 3 a corner, 4 to 7 a side) of the frame
+    /// `frame` (as it was when the drag began at stage point `press`).
+    Distort { index: usize, frame: crate::shape_distort::Frame, press: anicraft_engine::geom::Vec2 },
     /// Free transform: `applied` is the transform already sent to the engine this gesture.
     Transform { kind: XfKind, start: egui::Pos2, bounds: [f32; 4], applied: anicraft_engine::geom::Affine },
     /// Dragging shape hint `index` on the side the frame shows (ADR 0023).
@@ -387,8 +412,16 @@ pub struct App {
     /// The live control port, with `--control` (ADR 0104).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) remote: Option<crate::remote::Remote>,
+    /// The pen of the main window (craft-tablet): its pressure reaches the frame as the pen
+    /// force, which `brushtool::frame_pressure` reads. `None` headless and in tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) tablet: Option<craft_tablet::egui::Tablet>,
+    /// Whether a pen seen through the native Wayland reader has embedded the other viewports.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) pen_embedded: bool,
     pub s: Session,
     pub tool: Tool,
+    pub(crate) tool_flyout: crate::tool_flyouts::Interaction,
     pub view: StageView,
     pub stage_cache: stage::Cache,
     pub drag: Drag,
@@ -411,6 +444,8 @@ pub struct App {
     pub prompt: Option<Prompt>,
     /// The Convert to Symbol dialog, and what it chose last (ADR 0053).
     pub convert: Option<crate::convert_symbol::ConvertDialog>,
+    /// The Create New Symbol dialog (Ctrl+F8, #655).
+    pub new_symbol: Option<crate::new_symbol::NewSymbolDialog>,
     /// The Layer Properties dialog while it is open (ADR 0061).
     pub layer_props: Option<crate::layer_props::LayerPropsDialog>,
     /// Open the timeline's Frame View menu on the next frame (screenshots, the audit).
@@ -474,10 +509,21 @@ pub struct App {
     /// An envelope is open (ADR 0080): it closes when it no longer shows.
     pub envelope_open: bool,
     pub rect_radius: f32,
+    /// What the Rectangle Primitive and Oval Primitive tools draw next (ADR 0142).
+    pub primitives: crate::primitives::Options,
+    /// The Lasso's mode and the Magic Wand's settings (ADR 0142).
+    pub lasso_mode: crate::lasso::Mode,
+    pub wand: crate::lasso::Wand,
+    /// How many gradient and bitmap fills the Distort drag in hand left where they were.
+    pub distort_kept: usize,
     /// Pen path being drawn (view state until it is committed as one command).
     pub pen: Option<pathtools::PenPath>,
     /// Pencil samples of the stroke in progress (stage space).
     pub pencil: Vec<anicraft_engine::geom::Vec2>,
+    /// Lasso loop points in progress (stage space).
+    pub lasso: Vec<anicraft_engine::geom::Vec2>,
+    /// Where the pending polygon started; a selection or fill never crosses edit targets.
+    pub(crate) lasso_target: Option<crate::lasso::PolygonTarget>,
     /// A Selection-tool point drag's points (`raw.move_point`'s `points`), and the raw shapes a
     /// bend or point drag changed (merged again when it ends; ADR 0041).
     pub raw_points: serde_json::Value,
@@ -507,6 +553,11 @@ pub struct App {
     pub brush_lib: crate::brush_panel::BrushLibraryView,
     /// A filter preset being named in Properties (ADR 0091).
     pub filter_naming: crate::panels::FilterNaming,
+    /// Whose effects Properties › Layer effects edits (ADR 0141): the whole layer's, or the
+    /// keyframe's at the playhead. View state.
+    pub effects_scope: crate::panels::EffectOf,
+    /// The Frame Picker panel's view state (P-026).
+    pub frame_picker: crate::frame_picker::FramePicker,
     pub brush_samples: Vec<(anicraft_engine::geom::Vec2, Option<f32>)>,
     /// Brush strokes drawn but not yet painted: their outlines are being traced on another
     /// thread (ADR 0129). Oldest first.
@@ -522,6 +573,8 @@ pub struct App {
     pub align_to_stage: bool,
     /// Whether swatch clicks set the stroke or the fill (the Colour and Swatches panels).
     pub colour_target: crate::swatches_panel::ColourTarget,
+    /// The swatch under the pointer this frame (#436); the stage shows it from the next frame.
+    pub paint_preview_next: Option<anicraft_engine::paint_preview::PaintPreview>,
     /// The swatch picked in the Swatches panel (Duplicate and Delete act on it).
     pub swatch_sel: Option<usize>,
     /// Subselection: selected anchors and handles.
@@ -530,8 +583,8 @@ pub struct App {
     pub width_sel: Option<(anicraft_engine::doc::ElementId, usize)>,
     /// Opens the Tools bar's fill swatch picker on the next frame (the `swatches` screenshot).
     pub open_fill_swatch: bool,
-    /// The Properties panel's Scale lock (#304; view state, not undoable): while on, editing
-    /// one Scale axis adjusts the other so the selection keeps its width:height proportion.
+    /// The shared Scale lock for Properties and Array stop editing (#304): while on, editing
+    /// one Scale axis adjusts the other to keep its width:height proportion.
     pub scale_lock: bool,
     /// Free Transform's own state (ADR 0111; view state): the transformation point held for a
     /// selection that can't keep one, and the box a drag began with.
@@ -553,7 +606,7 @@ pub struct App {
     pub frame_sel: Option<timeline::FrameSel>,
     pub tl_drag: timeline::TlDrag,
     /// The layer being dragged by its name to another place in the stack (#407).
-    pub tl_layer_drag: Option<anicraft_engine::doc::LayerId>,
+    pub tl_layer_drag: Option<timeline::LayerDrag>,
     /// The layer whose dot is being dragged to its new parent layer in the parenting view
     /// (ADR 0113), and where the dots were drawn this frame.
     pub tl_parent_drag: Option<anicraft_engine::doc::LayerId>,
@@ -563,6 +616,8 @@ pub struct App {
     pub tl_layer_w_drag: Option<f32>,
     /// Where the panels are (ADR 0075): the current workspace's arrangement.
     pub dock: crate::dock::Layout,
+    /// Array panel settings and live (revertible) preview.
+    pub array_panel: crate::array_panel::State,
     /// The dock's view state: a tab being dragged, where groups were drawn.
     pub dock_view: crate::dock_ui::DockView,
     /// Window › Hide Panels (F4): the arrangement to bring back, while every panel is hidden.
@@ -629,6 +684,7 @@ pub struct App {
     /// The open documents (ADR 0112): the one being edited is `s`, the others wait in their
     /// tabs. Closing one, or the window, with unsaved changes asks first (`tabs::CloseFlow`).
     pub tabs: crate::tabs::Tabs,
+    pub(crate) array_quit_pending: bool,
     /// The window may close: every document's unsaved changes were saved or given up.
     pub allow_close: bool,
     /// The file dialog a command asked for (command, parameter, title, file name), shown at the
@@ -638,6 +694,7 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     file_dialog: Option<(&'static str, &'static str, platform::FileAnswer)>,
     pub prefs: prefs::Prefs,
+    saved_tool_faces: crate::tool_flyouts::Faces,
     pub show_prefs: bool,
     /// This copy as an AppImage, and its applications menu entry (ADR 0094); `None` elsewhere.
     pub desktop: Option<crate::desktop_ui::Desktop>,
@@ -653,6 +710,10 @@ pub struct App {
     /// A copy or cut ran: the system clipboard gets a note at the end of the frame, so the next
     /// Ctrl/⌘+V reaches the app (egui-winit sends a paste only when the clipboard holds text).
     copied: bool,
+    /// In a browser: the archive the last command's several files left in (ADR 0137), and why
+    /// one could not be made (the files then went one by one).
+    web_archive: Option<String>,
+    web_archive_failed: Option<String>,
     /// Paste looks at the system clipboard for a picture from another app (#263). Off in
     /// screenshot runs and tests, which must not depend on what this computer last copied.
     system_clipboard: bool,
@@ -746,7 +807,7 @@ pub const VIEW_SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+F3", "view.movie_explorer"),
     // Window › each panel, open and closed from the keyboard with Animate's keys (#456), and F4
     // for all of them at once. (Animate's Align key, Ctrl+K, is the command palette here: Align,
-    // Layer Depth and the Motion Editor take a key in the shortcut editor, `VIEW_UNBOUND`.)
+    // Layer Depth, the Motion Editor and Array take a key in the shortcut editor, `VIEW_UNBOUND`.)
     ("Ctrl+Alt+T", "view.panel.timeline"),
     ("Ctrl+F2", "view.panel.tools"),
     ("Ctrl+F3", "view.panel.properties"),
@@ -768,7 +829,7 @@ pub const VIEW_SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 /// View actions without a default key: they can be given one in the shortcut editor.
-pub const VIEW_UNBOUND: &[&str] = &["view.panel.align", "view.panel.layer_depth", "view.panel.motion_editor"];
+pub const VIEW_UNBOUND: &[&str] = &["view.panel.align", "view.panel.layer_depth", "view.panel.motion_editor", "view.panel.array", "view.panel.frame_picker"];
 
 impl App {
     /// Show the last update's result once the native window begins drawing.
@@ -790,6 +851,11 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             crate::gpu_watch::watch(&rs.device, &cc.egui_ctx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let tablet = craft_tablet::egui::Tablet::start(&cc.egui_ctx, cc.winit_window().cloned(), craft_tablet::egui::Options::new("anicraft"));
+            app.tablet = Some(tablet);
         }
         app
     }
@@ -830,8 +896,13 @@ impl App {
             updates: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             remote: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            tablet: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pen_embedded: false,
             s: session,
             tool: Tool::Select,
+            tool_flyout: Default::default(),
             view: StageView { zoom: 1.0, pixels_per_point: None, pan: egui::Vec2::ZERO, fit: true, fitted: None, clip_to_stage: false },
             stage_cache: stage::Cache::default(),
             drag: Drag::None,
@@ -847,6 +918,7 @@ impl App {
             left_out_said: false,
             prompt: None,
             convert: None,
+            new_symbol: None,
             layer_props: None,
             tl_frame_view_open: false,
             tl_header_spill: 0.0,
@@ -883,8 +955,14 @@ impl App {
             polystar: PolyStarOptions::default(),
             envelope_open: false,
             rect_radius: 0.0,
+            primitives: Default::default(),
+            lasso_mode: Default::default(),
+            wand: Default::default(),
+            distort_kept: 0,
             pen: None,
             pencil: Vec::new(),
+            lasso: Vec::new(),
+            lasso_target: None,
             raw_points: serde_json::Value::Null,
             raw_touched: Vec::new(),
             raw_with: Vec::new(),
@@ -899,6 +977,8 @@ impl App {
             brush_clock: 0.0,
             brush_lib: crate::brush_panel::BrushLibraryView::default(),
             filter_naming: Default::default(),
+            effects_scope: crate::panels::EffectOf::Layer,
+            frame_picker: Default::default(),
             brush_samples: Vec::new(),
             ink: Vec::new(),
             pen_pressure: None,
@@ -907,6 +987,7 @@ impl App {
             bucket_gap: GapSize::default(),
             align_to_stage: false,
             colour_target: Default::default(),
+            paint_preview_next: None,
             swatch_sel: None,
             points: Vec::new(),
             width_sel: None,
@@ -926,6 +1007,7 @@ impl App {
             tl_parent_dots: Vec::new(),
             tl_layer_w_drag: None,
             dock: prefs.workspaces.layout(),
+            array_panel: Default::default(),
             dock_view: Default::default(),
             manage_workspaces: Default::default(),
             me_prop: anicraft_engine::doc::Property::X,
@@ -959,11 +1041,13 @@ impl App {
             ease: None,
             show_shortcuts: false,
             tabs: crate::tabs::Tabs::new(placeholder),
+            array_quit_pending: false,
             allow_close: false,
             #[cfg(not(target_arch = "wasm32"))]
             file_request: None,
             #[cfg(not(target_arch = "wasm32"))]
             file_dialog: None,
+            saved_tool_faces: prefs.tool_faces.clone(),
             prefs,
             show_prefs: false,
             desktop: None,
@@ -973,6 +1057,8 @@ impl App {
             fonts_rx: None,
             glyph_check: true,
             copied: false,
+            web_archive: None,
+            web_archive_failed: None,
             system_clipboard: !shot_mode && !platform::WEB,
             swallowed_paste: platform::SwallowedPaste::default(),
             last_revision: 0,
@@ -1088,6 +1174,12 @@ impl App {
     }
 
     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
+        if self.s.array_preview_active() && let Some(redo) = crate::array_panel::history_action(id) {
+            return crate::array_panel::history_command(self, redo);
+        }
+        if crate::array_panel::blocked(self) {
+            return None;
+        }
         // Strokes still on their way in are painted first: commands run in the order they
         // were asked for (ADR 0129).
         crate::ink::flush(self);
@@ -1095,12 +1187,28 @@ impl App {
         if platform::WEB && id.starts_with("file.") {
             // In a browser, what a save or an export wrote is in memory: hand it to the
             // browser as downloads (ADR 0036).
-            platform::deliver(anicraft_engine::vfs::take_written());
+            // Several files (a sequence) leave as one ZIP: a browser drops most of a run of
+            // downloads.
+            let written = anicraft_engine::vfs::take_written();
+            let several = written.len() > 1;
+            let (files, failed) = platform::as_one_download(written, None);
+            // For the status line, which is written after this (`perform_here`).
+            self.web_archive = files.first().filter(|_| several && failed.is_none()).map(|(p, _)| p.display().to_string());
+            self.web_archive_failed = failed;
+            platform::deliver(files);
         }
         match result {
             Ok(v) => {
+                self.array_panel.check_draft(&self.s);
                 if matches!(id, "edit.copy" | "edit.cut" | "timeline.copy_frames" | "timeline.cut_frames" | "frames.copy" | "frames.cut") {
                     self.copied = true;
+                }
+                // Optimize Curves says what it did, as the reference app's totals message does
+                // (#510): a run that removed nothing is not left looking like a success.
+                if id == "modify.optimize"
+                    && let (Some(before), Some(after)) = (v["before"].as_u64(), v["after"].as_u64())
+                {
+                    self.status_ok(if after < before { tr!("Optimize Curves: {before} curves became {after}", before = before, after = after) } else { tr!("Optimize Curves: nothing to remove at this strength ({before} curves)", before = before) });
                 }
                 if id == "view.hide_edges" {
                     self.status_ok(if self.s.aids.hide_edges { tr!("Selection edges hidden") } else { tr!("Selection edges shown") });
@@ -1118,10 +1226,10 @@ impl App {
     /// Something the system asked of the app outside its windows (ADR 0062): documents open as
     /// a drop on the window does, through the unsaved-changes guard; a quit goes through the
     /// close guard.
-    pub fn system_request(&mut self, ctx: &egui::Context, r: platform::SystemRequest) {
+    pub fn system_request(&mut self, r: platform::SystemRequest) {
         match r {
             platform::SystemRequest::Open(files) => crate::drop::open_from_system(self, &files),
-            platform::SystemRequest::Quit => ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close),
+            platform::SystemRequest::Quit => crate::tabs::quit(self),
         }
     }
 
@@ -1279,11 +1387,13 @@ impl App {
         }
         let mut p = self.prefs.clone();
         if let Some(t) = theme {
+            p.preserve_theme_for_run();
             p.theme = t;
             p.theme_file = None;
             p.theme_follows_system = Some(false);
         }
         if let Some(file) = theme_file {
+            p.preserve_theme_for_run();
             // The file's folder is the themes folder for this run.
             self.themes_dir = file.parent().map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() });
             self.themes = self.themes_dir.as_deref().map(crate::theme_file::Library::scan).unwrap_or_default();
@@ -1291,7 +1401,10 @@ impl App {
             p.theme = self.themes.get(p.theme_file.as_deref().unwrap_or("")).and_then(|e| e.theme.as_ref().ok()).map_or(theme::Palette::Graphite, |t| t.base);
             p.theme_follows_system = Some(false);
         }
-        p.ui_scale = scale.unwrap_or(p.ui_scale);
+        if let Some(s) = scale {
+            p.preserve_scale_for_run();
+            p.ui_scale = s;
+        }
         self.prefs = p.sanitized();
         self.apply_prefs(ctx);
     }
@@ -1337,28 +1450,65 @@ impl App {
     pub fn refresh_keymap(&mut self) {
         self.keymap = keymap::Keymap::new(&self.prefs.shortcuts);
         self.shortcuts = self.keymap.table();
+        #[cfg(target_arch = "wasm32")]
+        crate::web::claim_keys(self.browser_keys(), platform::menu_bar_keys());
     }
 
-    pub fn save_prefs(&mut self) {
+    /// Every chord the editor acts on that a browser would act on first (`platform::claims_key`
+    /// decides per key press): the shortcut table, the fixed ones `handle_shortcuts` takes, and
+    /// the menu bar's (ADR 0064).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn browser_keys(&self) -> Vec<(Modifiers, Key)> {
+        let mut keys: Vec<(Modifiers, Key)> = self.shortcuts.iter().map(|(m, k, _)| (*m, *k)).collect();
+        keys.extend([(Modifiers::NONE, Key::F1), (Modifiers::COMMAND, Key::K), (Modifiers::COMMAND | Modifiers::SHIFT, Key::P), (Modifiers::COMMAND, Key::U), (Modifiers::COMMAND, Key::Comma)]);
+        if platform::menu_bar_keys() {
+            keys.push((Modifiers::NONE, Key::F10));
+            keys.extend(crate::menus::top_access_keys().into_iter().map(|k| (Modifiers::ALT, k)));
+        }
+        keys
+    }
+
+    /// Set the editing tool and remember explicit choices. False means saving failed; the tool still changes.
+    pub(crate) fn choose_tool(&mut self, tool: Tool) -> bool {
+        self.tool = tool;
+        let Some(slot) = crate::tool_flyouts::remember(&mut self.prefs.tool_faces, tool) else { return true };
+        self.prefs.tool_faces.get(slot) == self.saved_tool_faces.get(slot) || self.save_prefs()
+    }
+
+    pub(crate) fn keyboard_tool(&mut self, ctx: &egui::Context, tool: Tool) {
+        let changed = self.tool != tool;
+        self.tool_flyout.finish_choice(ctx);
+        if self.choose_tool(tool) && changed {
+            self.status_ok(tr!("{tool} tool selected", tool = crate::i18n::t(tool.label())));
+        }
+    }
+
+    /// Saves the preferences; false when that failed (the status bar then says why).
+    pub fn save_prefs(&mut self) -> bool {
         if self.shot.is_none()
             && let Err(e) = self.prefs.save()
         {
             self.status_err(tr!("Could not save preferences: {e}", e = e));
+            return false;
         }
+        self.saved_tool_faces.clone_from(&self.prefs.tool_faces);
+        true
     }
 
     pub fn set_prefs(&mut self, ctx: &egui::Context, p: prefs::Prefs) {
-        let p = p.sanitized();
+        let mut p = p.sanitized();
         if p == self.prefs {
             return;
         }
+        if p.theme != self.prefs.theme || p.theme_file != self.prefs.theme_file || p.theme_follows_system != self.prefs.theme_follows_system {
+            p.commit_theme();
+        }
+        if p.ui_scale != self.prefs.ui_scale {
+            p.commit_scale();
+        }
         self.prefs = p;
         self.apply_prefs(ctx);
-        if self.shot.is_none()
-            && let Err(e) = self.prefs.save()
-        {
-            self.status_err(tr!("Could not save preferences: {e}", e = e));
-        }
+        self.save_prefs();
     }
 
     /// Presses `keys` once the window has settled, a few frames apart.
@@ -1725,6 +1875,12 @@ impl App {
                 self.dock_view.flyout = Some(crate::dock::Panel::Properties);
                 self.dock_changed();
             }
+            Some("toolflyout") if self.shot.is_some() => {
+                self.tool_flyout.screenshot_slot = Some(("shapes", true));
+            }
+            Some("toolfocus") if self.shot.is_some() => {
+                self.tool_flyout.screenshot_slot = Some(("selection", false));
+            }
             Some("floattabs") => {
                 use crate::dock::{Panel as P, Target};
                 self.dock_view.inside = true;
@@ -2013,6 +2169,45 @@ impl App {
             Some("layerprops") => {
                 // Layer Properties (ADR 0061) on the active layer.
                 crate::layer_props::open(self, None);
+            }
+            Some("layerpropsmany") => {
+                // Layer Properties for several layers (P-027): the top three selected, one of
+                // them faded, so its row says "mixed".
+                let ids: Vec<u64> = self.s.timeline().layers.iter().filter(|l| l.kind == anicraft_engine::doc::LayerKind::Normal).take(3).map(|l| l.id.0).collect();
+                if let Some(first) = ids.first() {
+                    self.run("layer.set_opacity", json!({"layer": first, "opacity": 60}));
+                    self.run("layer.select", json!({"layer": first}));
+                }
+                for id in ids.iter().skip(1) {
+                    self.run("layer.select", json!({"layer": id, "add": "toggle"}));
+                }
+                crate::layer_props::open(self, None);
+            }
+            Some("layereffects") => {
+                // Effects on a layer and on a keyframe (ADR 0141): the active layer tinted,
+                // multiplied and glowing, its keyframe at the playhead blurred; Properties
+                // shows the layer's rows.
+                self.run("layer.set_effects", json!({"style": "tint", "tint": "#3366ff", "tint_amount": 35, "blend": "multiply", "filters": [{"type": "glow", "blur_x": 12, "blur_y": 12, "strength": 1.2, "quality": 2, "color": "#ffcc33", "inner": false, "knockout": false}]}));
+                self.run("timeline.set_frame_effects", json!({"filters": [{"type": "blur", "blur_x": 3, "blur_y": 3, "quality": 2}]}));
+                self.run("edit.deselect", json!({}));
+                // Floating inside the editor, tall enough to show the section (this run only).
+                self.dock_view.inside = true;
+                self.dock.move_to(crate::dock::Panel::Properties, crate::dock::Target::Float(Some([900.0, 130.0])));
+                if let Some(f) = self.dock.floating.iter_mut().find(|f| f.tabs.contains(&crate::dock::Panel::Properties)) {
+                    f.size = [360.0, 900.0];
+                }
+                self.run("layer.select", json!({"index": 1}));
+                self.run("layer.set_effects", json!({"style": "brightness", "brightness": 30, "filters": [{"type": "drop_shadow", "blur_x": 8, "blur_y": 8, "strength": 0.8, "quality": 2, "angle": 45, "distance": 10, "color": "#000000", "inner": false, "knockout": false, "hide_object": false}]}));
+                self.dock_changed();
+            }
+            Some("framepicker") => {
+                // The Frame Picker (P-026): a graphic of four mouth shapes, labelled, placed
+                // on the stage and selected, its third frame chosen.
+                crate::frame_picker::sample(self);
+                // Floating inside the editor, so the screenshot shows it (this run only).
+                self.dock_view.inside = true;
+                self.dock.move_to(crate::dock::Panel::FramePicker, crate::dock::Target::Float(Some([760.0, 200.0])));
+                self.dock_changed();
             }
             Some("videoimport") => {
                 // File › Import › Import Video (ADR 0116) with a film described: the two ways
@@ -2687,6 +2882,87 @@ impl App {
                     self.drag = Drag::Brush;
                 }
             }
+            Some(which @ ("distort" | "primitives" | "primitivetool" | "magicwand" | "polygonlasso" | "advancedsmooth")) => {
+                // What is left of P-020 and P-018 (ADR 0142) on a new layer: a distortion with
+                // its frame; primitives with their options in Properties; the Magic Wand's
+                // selection in a broken-apart bitmap; a polygon being placed; Advanced Smooth.
+                self.run("layer.new", json!({"name": "Shapes"}));
+                self.run("draw.object_drawing", json!({"on": which != "polygonlasso"}));
+                match which {
+                    "distort" => {
+                        self.run("draw.rect", json!({"x": 380, "y": 180, "w": 420, "h": 260, "fill": "#e8553b", "stroke": "#1b2a4a", "stroke_width": 3}));
+                        self.run("paint.set_fill", json!({"type": "linear", "stops": [{"offset": 0, "color": "#f2c14e"}, {"offset": 1, "color": "#e8553b"}]}));
+                        let rect = self.s.selection.id_list();
+                        self.run("draw.star", json!({"cx": 590, "cy": 310, "outer": 95, "shape": "star", "sides": 5, "point_size": 0.5, "fill": "#3d8bfd", "stroke": "#1b2a4a", "stroke_width": 3}));
+                        let mut ids = self.s.selection.id_list();
+                        ids.extend(rect);
+                        self.run("element.select", json!({"ids": ids}));
+                        crate::shape_distort::open(self);
+                        if let Some((_, _, frame)) = self.s.distortion() {
+                            let f = crate::shape_distort::moved(&frame, 0, anicraft_engine::geom::Vec2::new(110.0, 30.0), true);
+                            let f = crate::shape_distort::moved(&f, 2, anicraft_engine::geom::Vec2::new(60.0, 70.0), false);
+                            let corners: Vec<[f32; 2]> = f.iter().map(|p| [p.x, p.y]).collect();
+                            self.run("modify.distort_move", json!({"corners": corners}));
+                        }
+                    }
+                    "primitives" | "primitivetool" => {
+                        self.run("draw.rect_primitive", json!({"x": 300, "y": 170, "w": 320, "h": 200, "radii": [60, 0, -50, 20], "fill": "#f2c14e", "stroke": "#1b2a4a", "stroke_width": 3}));
+                        self.run("draw.oval_primitive", json!({"x": 700, "y": 170, "w": 240, "h": 240, "start": 30, "end": 300, "inner": 45, "fill": "#3d8bfd", "stroke": "#1b2a4a", "stroke_width": 3}));
+                        self.run("draw.oval_primitive", json!({"x": 420, "y": 430, "w": 300, "h": 160, "start": 200, "end": 340, "close": false, "stroke": "#d6336c", "stroke_width": 6}));
+                        if which == "primitivetool" {
+                            self.run("edit.deselect", json!({}));
+                            self.tool = Tool::RectPrimitive;
+                            self.primitives.linked = false;
+                            self.primitives.radii = [24.0, 24.0, 0.0, 0.0];
+                        } else {
+                            let oval = self.s.visible_elements().get(1).map(|e| e.id.0);
+                            self.run("element.select", json!({"ids": [oval]}));
+                            self.tool = Tool::Select;
+                        }
+                    }
+                    "magicwand" => {
+                        // A small picture: sky, a sun and a hill, each one flat colour.
+                        let (w, h) = (160u32, 110u32);
+                        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+                        for y in 0..h {
+                            for x in 0..w {
+                                let (fx, fy) = (x as f32, y as f32);
+                                let sun = (fx - 115.0).hypot(fy - 32.0) < 20.0;
+                                let hill = fy > 75.0 - 22.0 * ((fx - 50.0) / 55.0).cos().max(-1.0);
+                                rgba.extend(if hill { [61u8, 153, 112, 255] } else if sun { [242, 193, 78, 255] } else { [124, 185, 232, 255] });
+                            }
+                        }
+                        let id = anicraft_engine::doc::BitmapId(self.s.doc.alloc_id());
+                        // i18n-exempt: document content
+                        if let Some(b) = anicraft_engine::doc::Bitmap::from_rgba(id, "Picture", w, h, rgba) {
+                            self.s.doc.bitmaps.push(std::sync::Arc::new(b));
+                            self.run("library.place", json!({"bitmap": id.0}));
+                            self.run("element.set_transform", json!({"x": 320, "y": 150, "sx": 4, "sy": 4}));
+                            self.run("modify.break_apart", json!({}));
+                            self.run("edit.deselect", json!({}));
+                            self.tool = Tool::Lasso;
+                            self.lasso_mode = crate::lasso::Mode::Wand;
+                            let xf = crate::pathtools::Xf { origin: egui::Pos2::ZERO, zoom: 1.0 };
+                            // In the sky.
+                            crate::lasso::click(self, anicraft_engine::geom::Vec2::new(360.0, 180.0), xf, false, false);
+                        }
+                    }
+                    "polygonlasso" => {
+                        self.run("draw.rect", json!({"x": 340, "y": 180, "w": 420, "h": 260, "fill": "#7cc576", "stroke": "#1b2a4a", "stroke_width": 3}));
+                        self.run("edit.deselect", json!({}));
+                        self.tool = Tool::Lasso;
+                        self.lasso_mode = crate::lasso::Mode::Polygon;
+                        let xf = crate::pathtools::Xf { origin: egui::Pos2::ZERO, zoom: 1.0 };
+                        for (x, y) in [(300.0, 140.0), (560.0, 150.0), (640.0, 300.0), (520.0, 480.0)] {
+                            crate::lasso::click(self, anicraft_engine::geom::Vec2::new(x, y), xf, false, false);
+                        }
+                    }
+                    _ => {
+                        self.run("draw.path", json!({"d": "M 300 420 L 380 300 L 430 400 L 470 180 L 510 400 L 580 320 L 640 410 L 760 250 L 860 420", "fill": null, "stroke": "#1b2a4a", "stroke_width": 4}));
+                        crate::shape_dialogs::open(self, crate::shape_dialogs::Kind::Smooth);
+                    }
+                }
+            }
             Some(which @ ("polystar" | "paintinside" | "drawingedit" | "shapeenvelope")) => {
                 // Drawing parity (ADR 0080) on a new layer: polygons and stars of several sides
                 // and point sizes; brush strokes clipped by Paint Inside and Paint Selection; a
@@ -2967,6 +3243,16 @@ impl App {
                     crate::envelope::select(self, 1);
                 }
             }
+            Some("soundtrim") => {
+                // The beat as a stream with in and out points, cut in two at the playhead, its
+                // envelope editor open on the first half (ADR 0140).
+                if self.import_demo_beat() {
+                    self.run("sound.set", json!({"frame": 0, "sync": "stream", "in_sec": 0.25, "out_sec": 1.5, "effect": "fade_out"}));
+                    self.run("sound.split", json!({"frame": 14}));
+                    self.run("timeline.goto", json!({"frame": 6}));
+                    crate::envelope::open(self);
+                }
+            }
             Some(which @ ("hints" | "hintsend")) => {
                 // A square shape-tweening into a circle on a new layer, with three shape hints:
                 // a placed on both keyframes, b on the first only, c just added (unplaced).
@@ -3243,6 +3529,31 @@ impl App {
                 }
                 self.tool = Tool::Width;
             }
+            Some(which @ ("array" | "array-hidden" | "array-polish" | "array-polish-off" | "array-radial" | "array-grid" | "array-grid-flipped" | "array-grid-stagger" | "array-grid-unique")) => {
+                crate::array_panel::screenshot(self, which);
+            }
+            Some("array-history") if self.shot.is_some() => {
+                crate::array_panel::screenshot(self, "array-transform");
+                if let Some(crate::array_gizmo::Geometry::Linear(mut ends)) = self.array_panel.gizmo_geometry() {
+                    for delta in [-45.0, 70.0] {
+                        ends.end[1] += delta;
+                        self.array_panel.set_gizmo_geometry(&mut self.s, crate::array_gizmo::Geometry::Linear(ends), None);
+                    }
+                    self.invoke("edit.undo");
+                }
+                self.script_keys([(Key::E, Modifiers::ALT)]);
+            }
+            Some("array-quit") if self.shot.is_some() => {
+                crate::array_panel::screenshot(self, "array-transform");
+                crate::tabs::quit(self);
+            }
+            Some(which) if self.shot.is_some()
+                && (which.starts_with("array-radial-open:") || matches!(which, "array-transform" | "array-transform-radial"
+                    | "array-easing-global" | "array-easing-segment" | "array-easing-segment-middle" | "array-easing-segment-end"
+                    | "array-colour-tint" | "array-colour-brightness" | "array-colour-advanced" | "array-blur" | "array-blur-spiral" | "array-blur-circle"
+                    | "array-shadow-glow" | "array-glow-shadow" | "array-bevel" | "array-gradient-glow" | "array-gradient-bevel" | "array-adjust-color")) => {
+                crate::array_panel::screenshot(self, which);
+            }
             Some(which @ ("gradient" | "gradientbucket")) => {
                 // The gradient tools (ADR 0074): a reflecting linear gradient turned on a panel,
                 // and an oval with a stretched radial gradient and its focal point off centre,
@@ -3508,12 +3819,19 @@ impl App {
 
     /// Any modal (prompt, confirmation, close guard) is open: global shortcuts pause.
     pub fn modal_open(&self) -> bool {
-        self.prompt.is_some() || self.convert.is_some() || self.shape_dialog.is_some() || self.trace.is_some() || self.doc_settings.is_some() || self.audio_keys.is_some() || self.confirm.is_some() || self.tabs.asking() || self.plugin_dialog.is_some() || self.templates.save.is_some() || self.video_import.is_some()
+        self.array_quit_pending || self.array_panel.timeline_modal_open() || self.document_modal_open()
+    }
+
+    pub(crate) fn document_modal_open(&self) -> bool {
+        self.prompt.is_some() || self.convert.is_some() || self.new_symbol.is_some() || self.shape_dialog.is_some() || self.trace.is_some() || self.doc_settings.is_some() || self.audio_keys.is_some() || self.confirm.is_some() || self.tabs.asking() || self.plugin_dialog.is_some() || self.templates.save.is_some() || self.video_import.is_some()
     }
 
     /// The single entry point for user-initiated commands: asks first when the engine says the
     /// command needs confirmation (ADR 0004), otherwise runs it.
     pub fn request(&mut self, id: &str, mut params: Value) {
+        if crate::array_panel::blocked_command(self, id) {
+            return;
+        }
         // A saved command from a file goes into the user's commands folder (ADR 0097).
         if id == "macro.import"
             && params.get("folder").is_none()
@@ -3556,6 +3874,9 @@ impl App {
 
     /// [`App::perform`] on the document being edited, whatever the command.
     pub(crate) fn perform_here(&mut self, id: &str, params: Value) -> Option<Value> {
+        if crate::array_panel::blocked_command(self, id) {
+            return None;
+        }
         if id == "file.publish" {
             // File › Publish runs in the background, with its own progress view (ADR 0060).
             crate::publish_panel::start(self, &params);
@@ -3584,6 +3905,10 @@ impl App {
             return Some(v);
         }
         self.announce(id, &v, selected);
+        // In a browser: the files went one by one after all, and the status line says why.
+        if let Some(e) = self.web_archive_failed.take() {
+            self.status_err(tr!("Could not make the archive: {e}", e = e));
+        }
         Some(v)
     }
 
@@ -3755,6 +4080,8 @@ impl App {
                 let done = trn!("Exported {path} ({n} frame, {layers} layers).", "Exported {path} ({n} frames, {layers} layers).", v["frames"].as_u64().unwrap_or(0), path = v["written"].as_str().unwrap_or(""), layers = v["layers"]);
                 self.status_ok(format!("{done}{report}"));
             }
+            // In a browser a sequence's frames arrive as one archive named after the folder.
+            "file.export_png_sequence" | "file.export_svg_sequence" if self.web_archive.is_some() => self.status_ok(tr!("Exported {path} to your downloads", path = self.web_archive.as_deref().unwrap_or(""))),
             "file.export_png" | "file.export_png_sequence" | "file.export_svg_sequence" | "file.export_gif" | "file.export_svg" | "file.export_video" => self.status_ok(tr!("Exported {path}", path = v.get("written").or_else(|| v.get("dir")).and_then(Value::as_str).unwrap_or(""))),
             // Undo labels are the engine's English, translated when a catalog has them.
             "edit.undo" => self.status_ok(tr!("Undid {action}", action = crate::i18n::t_dyn(v["undone"].as_str().unwrap_or("")))),
@@ -3800,9 +4127,53 @@ impl App {
                     _ => trn!("Pasted {n} frame — {undo} to undo", "Pasted {n} frames — {undo} to undo", n, undo = self.undo_key()),
                 });
             }
+            "timeline.reverse_frames" => {
+                let (from, to) = (v["from"].as_u64().unwrap_or(0) + 1, v["to"].as_u64().unwrap_or(0) + 1);
+                self.status_ok(tr!("Reversed frames {from} to {to} — {undo} to undo", from = from, to = to, undo = self.undo_key()));
+            }
+            "timeline.convert_to_frame_by_frame" => {
+                let n = v["keyframes"].as_u64().unwrap_or(0);
+                self.status_ok(trn!("Converted the tween to {n} keyframe — {undo} to undo", "Converted the tween to {n} keyframes — {undo} to undo", n, undo = self.undo_key()));
+            }
+            "modify.distribute_to_keyframes" => {
+                let n = v["keyframes"].as_array().map_or(0, Vec::len) as u64;
+                self.status_ok(trn!("Distributed to {n} keyframe — {undo} to undo", "Distributed to {n} keyframes — {undo} to undo", n, undo = self.undo_key()));
+            }
+            "modify.layers_to_symbol" => {
+                let name = v["name"].as_str().unwrap_or_default();
+                self.status_ok(tr!("The layers are now the symbol “{name}” — {undo} to undo", name = name, undo = self.undo_key()));
+            }
+            "modify.break_apart_to_layers" => {
+                let n = v["layers"].as_array().map_or(0, Vec::len) as u64;
+                // What layers can't carry is said (the instance's filters, its blend mode, …).
+                let left: Vec<String> = v["left_out"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| crate::i18n::t_dyn(x).to_string()).collect()).unwrap_or_default();
+                if left.is_empty() {
+                    self.status_ok(trn!("The symbol is now {n} layer in a folder — {undo} to undo", "The symbol is now {n} layers in a folder — {undo} to undo", n, undo = self.undo_key()));
+                } else {
+                    self.status_err(tr!("The symbol is now layers, without: {what} — {undo} to undo", what = left.join("; "), undo = self.undo_key()));
+                }
+            }
+            "sound.split" => {
+                let frame = v["second"]["keyframe"].as_u64().unwrap_or(0) + 1;
+                self.status_ok(tr!("Split the sound at frame {frame} — {undo} to undo", frame = frame, undo = self.undo_key()));
+            }
             "plugin.run" | "plugin.install" | "plugin.remove" | "plugin.reload" => crate::plugins_ui::status(self, id, v),
             id if id.starts_with("macro.") => crate::macros_ui::done(self, id, v),
             id if id.starts_with("text.") => self.text_note(v),
+            "timeline.create_motion_tween" if v["converted"].as_bool() == Some(true) => {
+                let name = v["symbol_name"].as_str().unwrap_or("");
+                let kind = v["symbol_kind"]
+                    .as_str()
+                    .and_then(|k| match k {
+                        "movie_clip" => Some(anicraft_engine::doc::SymbolKind::MovieClip),
+                        "button" => Some(anicraft_engine::doc::SymbolKind::Button),
+                        "graphic" => Some(anicraft_engine::doc::SymbolKind::Graphic),
+                        _ => None,
+                    })
+                    .map(crate::panels::symbol_kind_label)
+                    .unwrap_or("");
+                self.status_ok(tr!("Converted to {kind} “{name}” and created a motion tween — {undo} to undo", kind = kind, name = name, undo = self.undo_key()));
+            }
             "timeline.remove_frame" => {
                 let n = v["removed"].as_u64().unwrap_or(1);
                 self.status_ok(if n == 1 { tr!("Removed frame — {undo} to undo", undo = self.undo_key()).to_string() } else { trn!("Removed {n} frame — {undo} to undo", "Removed {n} frames — {undo} to undo", n, undo = self.undo_key()) });
@@ -3814,6 +4185,9 @@ impl App {
     /// Invokes a command from a menu, shortcut, palette or context menu, asking for a path or
     /// name first when it needs one.
     pub fn invoke(&mut self, id: &'static str) {
+        if crate::array_panel::blocked_command(self, id) {
+            return;
+        }
         // Ctrl+X/C/V act on frames when the timeline was used last and has frames to act on
         // (Animate's Ctrl+Alt+X/C/V work anywhere).
         let id: &'static str = match id {
@@ -3928,9 +4302,33 @@ impl App {
             crate::shape_envelope::open(self);
             return;
         }
+        if id == "modify.distort" {
+            // The frame's handles, with the Free Transform tool (ADR 0142).
+            crate::shape_distort::open(self);
+            return;
+        }
+        // Advanced Smooth and Advanced Straighten ask for their settings (ADR 0142).
+        if id == "modify.advanced_smooth" {
+            crate::shape_dialogs::open(self, crate::shape_dialogs::Kind::Smooth);
+            return;
+        }
+        if id == "modify.advanced_straighten" {
+            crate::shape_dialogs::open(self, crate::shape_dialogs::Kind::Straighten);
+            return;
+        }
         if id == "modify.convert_to_symbol" {
             // Name, type and Library folder (ADR 0053).
             crate::convert_symbol::open(self);
+            return;
+        }
+        if id == "library.new_symbol" {
+            // Empty symbol in the Library, opened for editing (#655).
+            crate::new_symbol::open(self);
+            return;
+        }
+        if id == "timeline.create_motion_tween" {
+            // Ask before converting raw artwork, bitmaps, groups or several objects to a symbol (#604).
+            crate::convert_symbol::open_for_motion_tween(self);
             return;
         }
         // A picture copied in another app (a paint program, a screenshot) is what Paste means
@@ -3940,13 +4338,17 @@ impl App {
         }
         // Pasted raw artwork floats, selected, until it is deselected (as in Animate), so it
         // can be dragged off what it landed on before the two join (#391).
-        // Modify › Shape › Expand Fill and Soften Fill Edges ask for a distance (ADR 0109).
+        // Modify › Shape › Expand Fill, Soften Fill Edges and Optimize Curves ask for their settings.
         if id == "modify.expand_fill" {
             crate::shape_dialogs::open(self, crate::shape_dialogs::Kind::Expand);
             return;
         }
         if id == "modify.soften_fill_edges" {
             crate::shape_dialogs::open(self, crate::shape_dialogs::Kind::Soften);
+            return;
+        }
+        if id == "modify.optimize" {
+            crate::shape_dialogs::open(self, crate::shape_dialogs::Kind::Optimize);
             return;
         }
         // Modify › Document Settings asks for the stage's size, frame rate and colour (#505;
@@ -4017,8 +4419,8 @@ impl App {
             "file.export_lottie" => Some((tr_noop!("Export Lottie animation (JSON, for web and apps)"), "path", "animation.json".to_string())),
             "file.export_html" => Some((tr_noop!("Export HTML canvas (one web page)"), "path", "movie.html".to_string())),
             "file.export_audio" => Some((tr_noop!("Export audio (the movie's soundtrack as a WAV)"), "path", "soundtrack.wav".to_string())),
-            "file.import_to_library" => Some((tr_noop!("Import to library (WAV, OGG or MP3 sound; PNG or JPEG image)"), "path", "sound.wav".to_string())),
-            "file.import" => Some((tr_noop!("Import to stage (SVG, PNG or JPEG; WAV, OGG or MP3 onto a new layer)"), "path", "drawing.svg".to_string())),
+            "file.import_to_library" => Some((tr_noop!("Import to library (WAV, OGG or MP3 sound; PNG, JPEG, BMP, WebP or GIF image)"), "path", "sound.wav".to_string())),
+            "file.import" => Some((tr_noop!("Import to stage (SVG, PNG, JPEG, BMP, WebP, GIF or PSD; WAV, OGG or MP3 onto a new layer)"), "path", "drawing.svg".to_string())),
             // A video, read by the ffmpeg on this computer (ADR 0116); or another file for the
             // active layer's reference video.
             "file.import_video" => Some((tr_noop!("Import video (frames in the document, or a reference layer for tracing)"), "path", "video.mp4".to_string())),
@@ -4072,6 +4474,10 @@ impl App {
         // Shift+F5 and Shift+F6 with no frame selection act on every layer at the playhead, as
         // F5 does (#438).
         if let Some(p) = timeline::remove_key_params(self, id) {
+            self.request(id, p);
+            return;
+        }
+        if let Some(p) = timeline::frame_ops_params(self, id) {
             self.request(id, p);
             return;
         }
@@ -4168,6 +4574,9 @@ impl App {
     }
 
     pub fn toggle_play(&mut self) {
+        if crate::array_panel::blocked(self) {
+            return;
+        }
         self.playing = !self.playing;
         self.play_acc = 0.0;
         if self.playing && self.s.frame + 1 >= self.s.frame_count() {
@@ -4340,7 +4749,7 @@ impl App {
         }
         if quit {
             // Goes through the close guard, so unsaved work is never lost.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            crate::tabs::quit(self);
         }
         if palette {
             self.palette = if self.palette.is_some() { None } else { Some(dialogs::Palette::default()) };
@@ -4355,8 +4764,11 @@ impl App {
             crate::tabs::step(self, forward);
         }
         // Moving between panels (Ctrl+F6) works from anywhere, a text field included.
+        let reserved = self.tool_flyout.reserved_shortcuts(ctx);
         let panel_step = ctx.input_mut(|i| {
-            self.shortcuts.iter().filter(|(_, _, id)| matches!(*id, "view.next_panel" | "view.prev_panel")).find_map(|(m, k, id)| i.consume_key(*m, *k).then_some(*id == "view.next_panel"))
+            self.shortcuts.iter()
+                .filter(|(_, _, id)| matches!(*id, "view.next_panel" | "view.prev_panel"))
+                .find_map(|(m, k, id)| crate::tool_flyouts::consume_shortcut(i, *m, *k, &reserved).then_some(*id == "view.next_panel"))
         });
         if let Some(forward) = panel_step {
             self.focus_panel(ctx, forward);
@@ -4367,6 +4779,15 @@ impl App {
         // text field keeps every key.
         let keys = crate::a11y::keyboard(ctx);
         if keys == crate::a11y::Keyboard::Text || self.palette.is_some() {
+            return;
+        }
+        // Array's controls keep the arrows and Delete. Only its local history can run here.
+        if self.s.array_preview_active() {
+            if !crate::array_panel::history_shortcut(self, ctx)
+                && ctx.input_mut(|i| self.shortcuts.iter().any(|(m, k, _)| m.any() && i.consume_key(*m, *k)))
+            {
+                crate::array_panel::blocked(self);
+            }
             return;
         }
         // The Test Movie window's movie has the keyboard (ADR 0052): its keys are the
@@ -4390,7 +4811,9 @@ impl App {
         if swallowed && self.paste_from_system() {
             return;
         }
-        let control = keys == crate::a11y::Keyboard::Control;
+        let tool_menu_open = self.tool_flyout.is_open(ctx);
+        let control = keys == crate::a11y::Keyboard::Control || tool_menu_open;
+        let stop_has_focus = control && crate::colour_panel::stop_has_focus(ctx);
         if !control {
             crate::motion_path::consume_keys(self, ctx);
             pathtools::consume_keys(self, ctx);
@@ -4409,9 +4832,14 @@ impl App {
         // layer (Up, Down) instead of nudging artwork (ADR 0064).
         let on_timeline = surface_focused && crate::a11y::focused_region(ctx) == Some(crate::a11y::Region::Timeline);
         let (mut frame_step, mut layer_step, mut layer_extend) = (0i64, 0i64, 0i64);
+        // Read popup focus before borrowing input mutably.
+        let reserved = self.tool_flyout.reserved_shortcuts(ctx);
         ctx.input_mut(|i| {
             for (m, k, id) in &self.shortcuts {
-                if i.consume_key(*m, *k) {
+                if stop_has_focus && !m.any() && matches!(k, Key::Delete | Key::Backspace) {
+                    continue;
+                }
+                if crate::tool_flyouts::consume_shortcut(i, *m, *k, &reserved) {
                     fire.push(id);
                 }
             }
@@ -4482,7 +4910,7 @@ impl App {
             }
         }
         if let Some(t) = tool {
-            self.tool = t;
+            self.keyboard_tool(ctx, t);
         }
         if frame_step != 0 {
             self.playing = false;
@@ -4514,7 +4942,7 @@ impl App {
         if play {
             self.toggle_play();
         }
-        if nudge != egui::Vec2::ZERO && crate::onion::editing(self) {
+        if nudge != egui::Vec2::ZERO && crate::onion::editing(self) && !self.onion_ui.sel.is_empty() {
             crate::onion::nudge(self, anicraft_engine::geom::Vec2::new(nudge.x, nudge.y));
         } else if nudge != egui::Vec2::ZERO && !self.s.selection.is_empty() {
             // One undo step: the move, with raw shapes left floating where they land (ADR 0122).
@@ -4796,10 +5224,31 @@ pub(crate) fn open_in_system(path: &std::path::Path) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| tr!("could not open {path}: {e}", path = path.display(), e = e))
 }
 
+/// The native Wayland tablet reader gives the pen pointer input over the main window's surface
+/// only, so once a pen is actually seen there, floating panels and Test Movie move inside the
+/// editor, where the pen reaches them. The reader starts wherever the compositor offers the
+/// tablet protocol, with or without a tablet, so a session that never sees a pen (a mouse only)
+/// keeps its windows. Done once, so a later choice of windows is not overridden every frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn embed_viewports_for_pen(ctx: &egui::Context, done: &mut bool, wayland_reader: bool, pen_seen: bool) {
+    if *done || !wayland_reader || !pen_seen {
+        return;
+    }
+    *done = true;
+    ctx.set_embed_viewports(true);
+}
+
 impl eframe::App for App {
-    /// Screenshots only: a click where `shot_click` says, pressed and released over two frames
-    /// before they begin, as a person's would be, then a scroll to the end of what it opened.
+    /// The pen's pressure (craft-tablet), and for screenshots a click where `shot_click` says,
+    /// pressed and released over two frames before they begin, as a person's would be, then a
+    /// scroll to the end of what it opened.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Let the adapter publish pen pressure separately from actual touch input.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(tablet) = &mut self.tablet {
+            tablet.raw_input_hook(ctx, raw);
+            embed_viewports_for_pen(ctx, &mut self.pen_embedded, tablet.wayland_reader_started(), tablet.sample().is_some());
+        }
         let Some(at) = self.shot_click.get() else { return };
         // Press, release, then scroll what opened to its end (a menu's last items).
         self.shot_step += 1;
@@ -4871,6 +5320,12 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Shows `p` on the stage while the pointer rests on its swatch (#436): set each frame by
+    /// the picker it is in, dropped the first frame nobody sets it. Never an edit.
+    pub(crate) fn preview_paint(&mut self, p: anicraft_engine::paint_preview::PaintPreview) {
+        self.paint_preview_next = Some(p);
+    }
+
     /// The file dialog's answer, once given, runs its command (through `request`: it may ask first).
     #[cfg(not(target_arch = "wasm32"))]
     fn poll_file_dialog(&mut self) {
@@ -4898,6 +5353,12 @@ impl App {
     /// One frame of the whole interface. Needs no window, so tests run it headless.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // The swatch the pointer rested on last frame, or none: the stage shows it (#436).
+        let preview = self.paint_preview_next.take();
+        if self.s.paint_preview != preview {
+            self.s.paint_preview = preview;
+            ctx.request_repaint();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let safe = crate::updates::safe_to_install(self);
@@ -4931,8 +5392,10 @@ impl App {
                 platform::push_request(r);
                 continue;
             }
-            self.system_request(&ctx, r);
+            self.system_request(r);
         }
+        let native_close = !self.allow_close && self.shot.is_none() && ctx.input(|i| i.viewport().close_requested());
+        let close_guarded = native_close && self.guard_native_close(&ctx);
         if self.glyph_check {
             // Fonts installed last frame are live now: can they draw the macOS key symbols?
             let ok = ctx.fonts_mut(|f| f.has_glyphs(&theme::font(theme::Type::Key), "⌘⇧⌥"));
@@ -4941,6 +5404,11 @@ impl App {
         }
         self.view.sync_display_scale(ctx.pixels_per_point());
         self.press_scripted_key(&ctx);
+        let cancel_tools = self.modal_open() || self.s.array_preview_active() || self.dock_view.drag.is_some() || !self.panel_visible(crate::dock::Panel::Tools);
+        self.tool_flyout.prepare(&ctx, cancel_tools);
+        if !self.tool_flyout.dismissed_here(&ctx) {
+            crate::array_panel::escape(self, &ctx);
+        }
         // The colour pickers show the document's swatches (ADR 0078).
         crate::swatches_panel::publish_to_pickers(&ctx, self);
         self.handle_shortcuts(&ctx);
@@ -4954,6 +5422,13 @@ impl App {
             self.raw_anchors.clear();
             self.raw_ends.clear();
         }
+        if self.tool != Tool::Lasso && (self.drag == Drag::Lasso || !self.lasso.is_empty()) {
+            self.lasso.clear();
+            if self.drag == Drag::Lasso {
+                self.drag = Drag::None;
+            }
+        }
+        crate::lasso::upkeep(self);
         pathtools::upkeep(self);
         crate::motion_path::upkeep(self);
         crate::widthtool::upkeep(self);
@@ -4984,6 +5459,25 @@ impl App {
             self.workspace(ui);
         }
         self.windows(&ctx);
+        crate::array_panel::finish_frame(self, &ctx);
+        // A native close on a clean document can become a guarded close after this pass's edits.
+        if native_close && !close_guarded && !self.allow_close {
+            crate::ink::flush(self);
+            self.guard_native_close(&ctx);
+        }
+        if self.tabs.quitting() {
+            // Take the dirty-tab snapshot only after the pass's document edits.
+            crate::tabs::tick(self, &ctx);
+        }
+    }
+
+    fn guard_native_close(&mut self, ctx: &egui::Context) -> bool {
+        if self.s.array_preview_active() || self.tabs.closing.is_some() || crate::tabs::any_dirty(self) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            crate::tabs::quit(self);
+            return true;
+        }
+        false
     }
 
     /// The editor's panels (ADR 0075): the edit bar and status bar, then the tools, the docks
@@ -4994,7 +5488,13 @@ impl App {
         egui::Panel::top("document_tabs").exact_size(crate::tabs::BAR_HEIGHT).frame(egui::Frame::NONE.fill(T.chrome)).show(ui, |ui| crate::tabs::bar(self, ui));
         // A tab opened here may last have been shown on a display with a different scale.
         self.view.sync_display_scale(ui.ctx().pixels_per_point());
-        egui::Panel::top("edit_bar").exact_size(theme::TARGET + 8.0).frame(bar(T.panel)).show(ui, |ui| panels::edit_bar(self, ui));
+        egui::Panel::top("edit_bar").exact_size(theme::TARGET + 8.0).frame(bar(T.panel)).show(ui, |ui| {
+            if self.s.array_preview_active() {
+                crate::array_panel::edit_bar(self, ui);
+            } else {
+                panels::edit_bar(self, ui);
+            }
+        });
         egui::Panel::bottom("status_bar").exact_size(28.0).frame(bar(T.chrome)).show(ui, |ui| panels::status_bar(self, ui));
         crate::dock_ui::workspace(self, ui);
     }
@@ -5005,6 +5505,7 @@ impl App {
         crate::drop::frame(self, &ctx);
         self.prompt_window(&ctx);
         crate::convert_symbol::window(self, &ctx);
+        crate::new_symbol::window(self, &ctx);
         crate::shape_dialogs::window(self, &ctx);
         crate::trace_dialog::window(self, &ctx);
         crate::doc_settings::window(self, &ctx);
@@ -5032,20 +5533,15 @@ impl App {
         // Everything is painted: text no interface font could draw gets a fallback (#482).
         crate::font_fallback::tick(self, &ctx);
 
-        // Never lose work on close: intercept it while any open document has unsaved changes,
-        // and ask once for all of them (ADR 0004, ADR 0112).
-        if !self.allow_close && ctx.input(|i| i.viewport().close_requested()) && self.shot.is_none() && crate::tabs::any_dirty(self) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            crate::tabs::quit(self);
+        if !self.tabs.quitting() {
+            crate::tabs::tick(self, &ctx);
         }
-        // Closing tabs, or the window: the next step once a question is answered or a save done.
-        crate::tabs::tick(self, &ctx);
         self.files_window(&ctx);
 
         // Close a coalesced edit (property drags) once nothing is being dragged or typed.
-        // (A plug-in dialog and Convert Audio to Keyframes keep their preview gesture open
-        // until OK or Cancel.)
-        if self.s.in_gesture() && self.plugin_dialog.is_none() && self.audio_keys.is_none() && self.drag == Drag::None && !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) {
+        // Array, plug-ins and Convert Audio to Keyframes keep their preview open until an
+        // explicit exit.
+        if self.s.in_gesture() && !self.s.array_preview_active() && self.plugin_dialog.is_none() && self.audio_keys.is_none() && self.drag == Drag::None && !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) {
             self.s.end_gesture();
         }
 
@@ -5182,6 +5678,23 @@ mod clipboard_key_tests {
     fn input(modifiers: Modifiers, events: Vec<Event>) -> RawInput {
         let events = std::iter::once(Event::ModifiersChanged(modifiers)).chain(events).collect();
         RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 940.0))), events, ..Default::default() }
+    }
+
+    /// In a browser the editor keeps from the browser the keys of its shortcut table as the user
+    /// set it (ADR 0137): a key bound in Edit › Keyboard Shortcuts is taken from then on, and
+    /// the browser's own keys stay the browser's.
+    #[test]
+    fn the_keys_kept_from_the_browser_follow_the_shortcut_table() {
+        use egui::Key;
+        let (_ctx, mut app) = app();
+        let takes = |app: &App, m: Modifiers, k: Key| crate::platform::claims_key(&app.browser_keys(), crate::platform::menu_bar_keys(), m, Some(k));
+        assert!(takes(&app, Modifiers::NONE, Key::F5), "F5 is Insert Frame, not the browser's reload");
+        assert_eq!(takes(&app, Modifiers::ALT, Key::F), crate::platform::menu_bar_keys(), "Alt+F is the File menu where Alt reaches the menu bar");
+        assert!(!takes(&app, Modifiers::NONE, Key::F12), "a key the editor doesn't use");
+        let id = app.shortcuts.iter().find(|(_, k, _)| *k == Key::F5).map(|(_, _, id)| *id).expect("F5 is bound");
+        app.prefs.shortcuts = crate::keymap::assign(&app.prefs.shortcuts, id, None, "F12", false).expect("F12 is free");
+        app.refresh_keymap();
+        assert!(takes(&app, Modifiers::NONE, Key::F12), "bound by the user: the editor's from now on");
     }
 
     /// One frame; what it asked the system clipboard to hold.
