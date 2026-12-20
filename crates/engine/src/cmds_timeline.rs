@@ -450,6 +450,8 @@ pub(crate) fn insert_keyframe_at(layer: &mut Layer, frame: u32, copy: bool) -> R
     let elements = if copy { evaluate_layer_elements(layer, frame).map(|(_, e)| e.into_owned()) } else { None };
     // On an armature layer a copy keeps the pose the frame shows (tweened between keys).
     let pose = if copy { anicraft_doc::armature::pose_at(layer, frame) } else { None };
+    // And the keyframe's effects as the frame shows them (ADR 0141), so the look doesn't jump.
+    let effects = if copy { layer.effects_at(frame).map(std::borrow::Cow::into_owned) } else { None };
     // Past the end of a motion tween, a copy starts from how its object looks at the end.
     let last_state = match layer.keyframes.iter().rposition(|k| k.start < frame) {
         Some(i) if copy && layer.keyframe_index_at(frame).is_none() => {
@@ -459,24 +461,30 @@ pub(crate) fn insert_keyframe_at(layer: &mut Layer, frame: u32, copy: bool) -> R
     };
     match layer.keyframe_index_at(frame) {
         Some(i) => {
-            let Some(k) = layer.keyframe_mut(i) else { return Ok(()) };
+            let Some(k) = layer.keyframes.get(i) else { return Ok(()) };
             let end = k.end();
             let tween = if copy { k.tween.clone() } else { None };
-            // A motion tween split in two keeps moving the same way in both halves.
-            let motion = if copy {
-                k.motion.as_ref().map(|m| {
-                    let base = m.target_index(&k.elements).and_then(|t| k.elements.get(t)).map_or(anicraft_doc::Props([0.0; anicraft_doc::PROPERTIES]), |e| anicraft_doc::Props::of(e));
-                    m.split_at(&base, frame - k.start)
-                })
+            // Build the tail before shortening the original span so a refused split leaves it intact.
+            let motion = if let Some(m) = &k.motion && copy {
+                let base = m.target_index(&k.elements).and_then(|t| k.elements.get(t)).map_or(anicraft_doc::Props([0.0; anicraft_doc::PROPERTIES]), |e| anicraft_doc::Props::of(e));
+                let Some(tail) = m.split_at(&base, frame - k.start) else {
+                    return Err(EngineError::State(format!(
+                        "Splitting this Motion Tween at frame {} would put a Rotation key outside its range. Choose another frame or use Convert to Frame-by-Frame Animation first.",
+                        frame + 1,
+                    )));
+                };
+                Some(tail)
             } else {
                 None
             };
+            let Some(k) = layer.keyframe_mut(i) else { return Ok(()) };
             k.duration = frame - k.start;
             let mut nk = Keyframe::new(frame, end - frame);
             nk.elements = elements.unwrap_or_default();
             nk.tween = tween;
             nk.motion = motion;
             nk.pose = pose.unwrap_or_default();
+            nk.effects = effects.unwrap_or_default();
             layer.keyframes.insert(i + 1, Arc::new(nk));
         }
         None => {
@@ -489,6 +497,7 @@ pub(crate) fn insert_keyframe_at(layer: &mut Layer, frame: u32, copy: bool) -> R
                     if copy {
                         nk.elements = last_state.unwrap_or_else(|| k.elements.clone());
                         nk.pose = k.pose.clone();
+                        nk.effects = k.effects.clone();
                     }
                     k.duration = frame - k.start;
                 }

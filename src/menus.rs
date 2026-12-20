@@ -35,7 +35,7 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.separator();
                 if ui_item(ui, tr!("Quit AniCraft"), "Ctrl+Q", None) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    crate::tabs::quit(app);
                 }
             });
             titles.push((r.response.id, r.response.rect));
@@ -306,7 +306,7 @@ impl MenuKeys {
         let engaged = !matches!(at, At::Elsewhere);
         self.settle(ctx, engaged);
         let tap = self.alt_tap(ctx);
-        let f10 = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F10));
+        let f10 = ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::F10));
         if tap || f10 {
             if engaged || self.open_top(ctx).is_some() {
                 self.leave(ctx);
@@ -443,7 +443,10 @@ impl MenuKeys {
     }
 }
 
-fn enabled(app: &App, id: &str) -> bool {
+pub(crate) fn enabled(app: &App, id: &str) -> bool {
+    if app.s.array_preview_active() {
+        return crate::array_panel::history_action(id).is_some_and(|redo| app.array_panel.can_step(redo));
+    }
     // With Edit Multiple Frames on, the selection is on several keyframes (ADR 0051).
     if let Some(on) = crate::onion::enabled(app, id) {
         return on;
@@ -457,7 +460,16 @@ fn enabled(app: &App, id: &str) -> bool {
         "modify.lines_to_fills" => selected_shape(app, |sh| sh.stroke.is_some()),
         "modify.expand_fill" => selected_shape(app, |sh| sh.fill.is_some()),
         "modify.soften_fill_edges" => selected_shape(app, |sh| sh.fill.as_ref().is_some_and(|f| !matches!(f, anicraft_engine::doc::Paint::Bitmap { .. }))),
-        "modify.smooth" | "modify.straighten" | "modify.optimize" => selected_shape(app, |sh| sh.warp.is_none()),
+        "modify.smooth" | "modify.straighten" | "modify.advanced_smooth" | "modify.advanced_straighten" | "modify.optimize" => selected_shape(app, |sh| sh.warp.is_none()),
+        // Envelope and Distort bend shapes and drawing objects (ADR 0080, 0142).
+        "modify.distort" => selected_shape(app, |sh| sh.warp.is_none()),
+        // The timeline and symbol commands of ADR 0140: what each has to act on.
+        "timeline.reverse_frames" => crate::timeline::has_frame_ops(app, false),
+        "timeline.convert_to_frame_by_frame" => crate::timeline::has_frame_ops(app, true),
+        "modify.distribute_to_keyframes" => app.s.selection.len() > 1,
+        "modify.break_apart_to_layers" => matches!(app.s.selected_elements().as_slice(), [(_, e)] if matches!(e.kind, anicraft_engine::doc::ElementKind::Symbol { .. })),
+        // Split Audio cuts the Stream sound under the playhead, past its first frame (ADR 0140).
+        "sound.split" => app.s.active_layer().and_then(|l| l.keyframe_at(app.s.frame)).is_some_and(|k| app.s.frame > k.start && k.sound.as_ref().is_some_and(|f| f.sync == anicraft_engine::doc::SoundSync::Stream)),
         // Convert Audio to Keyframes and Auto Lip-Sync read a sound on this timeline (ADR 0114).
         "sound.to_keyframes" | "sound.lip_sync" => app.s.timeline().layers.iter().any(|l| l.has_sounds()),
         // Data bindings (ADR 0118): one instance and a table to bind; bindings to remove or bake.
@@ -516,6 +528,8 @@ fn checked(app: &App, id: &str) -> Option<bool> {
 
 fn item(app: &mut App, ui: &mut egui::Ui, spec: &CommandSpec) {
     let label = match spec.id {
+        "edit.undo" if app.s.array_preview_active() => tr!("Undo Array edit").to_string(),
+        "edit.redo" if app.s.array_preview_active() => tr!("Redo Array edit").to_string(),
         "edit.undo" => app.s.undo_label().map_or_else(|| crate::i18n::t_cmd(spec.id, spec.label).to_string(), |l| tr!("Undo {action}", action = crate::i18n::t_dyn(l))),
         _ => crate::i18n::t_cmd(spec.id, spec.label).to_string(),
     };
@@ -666,7 +680,7 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
         "File" if platform::OS != Os::Mac && !platform::WEB => {
             ui.separator();
             if ui_item(ui, tr!("Exit"), "Ctrl+Q", None) {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                crate::tabs::quit(app);
             }
         }
         "Edit" if platform::OS != Os::Mac => {

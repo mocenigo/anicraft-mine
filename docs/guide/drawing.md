@@ -10,15 +10,16 @@ Shortcuts are written the Windows and Linux way. On macOS, use ⌘ (Command) for
 
 ## The tools
 
-The Tools panel on the left holds every tool, in four groups. Hover a tool to see its name,
-key and a short explanation. The status bar repeats the explanation while the tool is in
-your hand.
+The Tools panel holds every tool. A corner triangle marks a button with
+[more tools in a flyout](workspace.md#choosing-tools-from-a-group). Hover a tool to
+see its name, key and a short explanation. The status bar repeats the explanation
+while the tool is in your hand.
 
 | Tool | Key | What it does |
 |---|---|---|
 | Selection | **V** | Select, move and bend artwork |
 | Subselection | **A** | Edit points and curve handles |
-| Lasso | **L** | Select an irregular area with a freehand loop |
+| Lasso | **L** | Select an irregular area: a freehand loop, a polygon, or an area of colour in a bitmap |
 | Free Transform | **Q** | Scale, skew, rotate and move |
 | Asset Warp | **Shift+Q** | Bend a shape or a bitmap with pins |
 | Gradient Transform | **F** | Move, turn and stretch a gradient or bitmap fill |
@@ -96,7 +97,8 @@ With the **Selection** tool (**V**) on merged drawing:
 * **Click** a fill or one stretch of line to select just that. Selected parts show a dot
   pattern rather than a box.
 * **Double-click** a line to select every line joined to it, or a fill to select the fill and
-  its outline.
+  its outline. The first time a click takes one piece that has others joined to it,
+  the status bar says so.
 * **Drag a marquee** to select the parts of fills and lines under it, cut at the marquee's
   edges, plus any objects it touches (symbol instances, groups, drawing objects, text and
   bitmaps are taken whole). **Shift** adds more. If you click away without
@@ -133,6 +135,33 @@ stage to clear the selection. As with the marquee, clicking away without editing
 shapes back whole. To move or transform what you selected, switch to the **Selection** (**V**) or
 **Free Transform** (**Q**) tool.
 
+The Lasso's options in Properties have five **modes**:
+
+* **Lasso**: the freehand loop above.
+* **Polygon**: click to place each corner of a straight-sided area. Double-click, press
+  **Enter**, or click the first corner again to close it and select what is inside.
+  **Backspace** takes the last corner back and **Esc** cancels.
+* **Magic Wand**: click an area of colour in a bitmap that has been broken apart
+  (**Modify › Break Apart**). The pixels joined to the one you clicked, side to side, whose
+  colour is near enough to it are selected, and the bitmap is cut along that area's edge.
+  **Threshold** (0 to 200, 10 to begin with) is how far each of a pixel's red, green, blue and
+  alpha may be from the clicked pixel's. **Smoothing** is how closely the selection's edge
+  follows the pixels: **Pixels** follows every one, and **Rough**, **Normal** and **Smooth**
+  even out stair steps by up to half a pixel, one pixel and two. In a tiled bitmap fill the
+  area stays within the copy you clicked.
+
+  The wand reads bitmaps of up to 4096 × 4096 pixels. An area whose edge is very ragged is
+  evened out further so that it can be selected, and the status bar says by how much; one too
+  ragged even then is refused, with nothing changed. A click on a bitmap that has not been
+  broken apart, or on a plain shape, says what the wand needs instead.
+* **Lasso Fill**: drag a freehand loop. When you let go, the area it encloses fills with the
+  fill colour on the current layer and frame, as one undo step. It paints in the Brush's
+  **paint mode**, so with Paint Selection only the selected fills take the colour.
+* **Polygon Fill**: the Polygon's clicks, closed the same way, with the same fill.
+
+If a shape the loop crosses is too complex to cut along it, all of that shape is selected and
+the status bar says so.
+
 ## Drawing shapes and lines
 
 * **Rectangle** (**R**): drag to draw. **Shift** draws a square, **Alt** draws from the
@@ -147,6 +176,30 @@ shapes back whole. To move or transform what you selected, switch to the **Selec
 * **Pencil** (**Shift+Y**): drag to draw freehand. Choose a mode in the options:
   **Smooth** evens out your line into flowing curves, **Straighten** turns it into straight
   segments and clean corners, and **Ink** keeps it close to what you drew.
+
+### Rectangle and Oval primitives
+
+The **Rectangle Primitive** and **Oval Primitive** tools draw shapes that remember what they
+were drawn with, so you can change it afterwards. Drag as with Rectangle and Oval (**Shift**
+for a square or circle, **Alt** from the centre). Neither has a shortcut by default; give them
+one in **Edit › Keyboard Shortcuts**.
+
+* A rectangle primitive has a **Corner radius**. Turn off **One radius for all corners** to
+  give each corner its own. A negative radius turns the corner inwards. Each radius is held to
+  half the rectangle's shorter side.
+* An oval primitive has a **Start angle** and an **End angle** (clockwise from three o'clock;
+  equal angles draw the whole oval), an **Inner radius** (a hole, 0 to 99 % of the oval's
+  radius), and **Close path**. With Close path off, a part of the oval is an open arc: a line
+  with no fill, as in Animate.
+
+Set the options in Properties before drawing, or select a primitive afterwards and change them
+under **Rectangle options** or **Oval options**: the shape is drawn again from them, one undo
+step per change. **Reset** goes back to square corners, or a whole closed oval.
+
+A primitive is always a drawing object, whatever Object Drawing is set to. You can move, scale,
+rotate, recolour and tween it and it stays a primitive. Reshape its outline by hand (drag a
+point, bend it with an envelope, smooth it) or break it apart, and it becomes an ordinary shape:
+its options leave Properties.
 
 ### The Pen
 
@@ -282,7 +335,10 @@ width. The Pencil and the Line tool only draw lines, so they show no fill.
 
 Click any colour swatch to open the colour picker. Along its top are the colour and its
 **hex**; they show the swatch under the pointer as you move over the palette, so you can read
-a colour before you click it. The palette, which opens first, is the 216 web-safe colours in
+a colour before you click it. With shapes selected, the swatch under the pointer also shows on
+them (on their fills from a Fill swatch, on their strokes from a Stroke swatch), and the Stage
+swatch in Properties shows it on the stage, until the pointer moves off: nothing changes until
+you click. The palette, which opens first, is the 216 web-safe colours in
 the order Animate has them (in each block green grows to the right and blue downwards), with
 greys and primaries beside them; a shade or highlight of a colour is usually one cell away.
 The colours you mix or type are kept in the row below for this session. The button at the top
@@ -469,7 +525,7 @@ Both dialogs remember what you entered. Each command is one undo step.
 
 ### Smoothing, straightening and optimizing curves
 
-**Modify › Shape** also has three curve clean-up commands for selected lines and fill outlines.
+**Modify › Shape** also has curve clean-up commands for selected lines and fill outlines.
 
 **Smooth** softens bends and evens out small bumps, softening sharp corners a little each time
 while keeping open endpoints in place. Run it again to smooth further; nearby segments that fit
@@ -482,6 +538,14 @@ to their chord, collapsing nearly collinear line runs. Run it again to flatten c
 **Strength** (0–100 %) controls how far a refitted curve may move from the original; turn on
 **Multiple passes** to keep simplifying until the point count stops dropping. The dialog remembers
 its last settings.
+
+**Advanced Smooth…** smooths only some corners, chosen by their angle. A corner's angle is the
+one between the two lines that meet there: 180° where the outline runs straight through, near 0°
+at a sharp spike. **Smooth angle below** takes the corners at least that sharp, and **Smooth
+angle above** the ones at least that open (the small bumps of a hand-drawn line, say); turn one
+off to leave those corners exactly as they are. **Smoothing strength** is how much each pass
+does. **Advanced Straighten…** is Straighten with a **Straighten strength**. Both remember their
+last settings.
 
 Lines keep their stroke width, caps, joins, dashes and width profile; fills keep their paint.
 Raw shapes merge back into the drawing and drawing objects stay objects. Each command is one
@@ -582,6 +646,24 @@ shapes from then on, as in Animate, so there is nothing to delete (Animate's Del
 isn't needed). Symbols, text, groups and bitmaps can't be bent: break them apart first. Artwork with an Asset
 Warp mesh can't either: remove its warp first.
 
+### Distort
+
+**Modify › Transform › Distort** reshapes the selected shapes and drawing objects by a frame
+with four corners. The frame appears around them, with the Free Transform tool: drag a
+**square** to move a corner, or a **circle** to move a whole side. Hold **Shift** while dragging
+a corner to taper: the corner next to it along the drag moves the other way by as much. Each
+drag is one undo step, and the distortion ends as an envelope does, when you select something
+else or pick another tool.
+
+Everything inside keeps its share of the way across and down the frame, so the frame's sides
+stay straight and lines inside it bend unless the frame's opposite sides are parallel.
+
+A gradient or bitmap fill is placed by one matrix and can't bend. While the frame's opposite
+sides are parallel the distortion is that one matrix, and the fill follows it exactly. For any
+other frame the fill stays where it was on the stage, and the status bar says so; move it with
+the Gradient Transform tool. Symbols, text, groups and bitmaps can't be distorted: break them
+apart first.
+
 ## Copying, arranging and aligning
 
 ### Clipboard and duplicates
@@ -622,6 +704,193 @@ can come from two different things. With **To stage** they use the stage's width
 Each thing keeps its top-left corner, and a straight line keeps its zero width or height. Tick **To stage** in the Align panel (or press **Ctrl+Alt+8**) to align to the
 stage instead of the selection. A single shape always aligns to the stage. Align works across
 layers.
+
+### Arrays
+
+Select one symbol instance on the active layer and open **Window › Array**. Choose **Linear**,
+**Grid**, or **Radial** from **Array type** to see the preview. The instance count includes the original.
+Switch types to compare arrangements while keeping each type's positions and the property stops.
+
+In a Linear array, drag the **Start** or **End** circle on the stage, or drag the line to move
+both. Drag or type values in the panel to edit the coordinates, direction, length, and X/Y
+spacing. Editing a derived value moves End. Changing the instance count keeps both endpoints
+in place and updates the spacing. The button beside **Dim Stage** shows or hides the stage
+controls and the white instance markers in all modes. **Dim Stage** brings the Array in front
+of the faded surroundings. Turn it off to see the document's stacking.
+
+For a Grid, set **Rows** and **Columns** under **Distribution**. A 5 × 5 Grid has
+25 instances, including the original, and can have up to 500 instances. Drag **Start** or
+**End** to change the spacing, or drag the rectangle to move it. When the handles coincide,
+grab Start from the centre and End from the ring. You can also drag or type **Start X/Y**,
+**Row Spacing (Y)**, and **Column Spacing (X)**. Spacing measures between symbol registration
+points, so artwork can overlap. Changing a count keeps the endpoints when that axis has
+at least two instances before and after the edit. Each axis remembers its spacing while
+it has one instance.
+
+Lock the counts to make Rows and Columns match. The current Columns value sets both counts,
+up to 22. The spacing lock matches the two spacing magnitudes using the current column spacing.
+Each axis keeps its sign. With spacing locked, dragging a corner keeps the intervals equal
+and changing a count may also resize the other axis. Equal spacing makes a square only
+when the counts match.
+
+Drag a corner past the other along X or Y, or enter negative spacing, to reverse that
+axis. **Flip on Reverse** starts on and mirrors the artwork around each copy's registration
+point along every reversed axis. Turn it off to keep each copy's original orientation
+while reversing either axis. The toggle leaves each copy in its current grid position.
+
+Open **Stagger** to enable **Offset Rows**, **Offset Columns**, or both. Each has an
+**Every N** field and signed **X Offset** and **Y Offset** fields in stage pixels.
+For example, every second row with X set to +50 px shifts rows 2, 4, and 6 by 50 px.
+Turn on **Accumulate** to add 50 px at each of those rows and keep the latest
+displacement in between. Rows 1–6 then move by 0, 50, 50, 100, 100, and 150 px.
+Every 1 starts at the second row or column so the original stays at Start.
+
+Row and column offsets add where they meet. The rectangle still shows the base
+Grid. Drag a corner to change the base spacing, or drag the rectangle to move the
+whole arrangement. Artwork can extend outside the rectangle. Flip on Reverse
+follows the base directions, and property stops keep their logical ordering.
+
+Use the **Circle** and **Spiral** buttons under **Distribution** for Radial Arrays. Circle starts
+selected. Choose Spiral to spread the instances along a spiral, then tune **Sweep** and
+**Spiral Offset**. Positive offset grows the spiral outward, and negative offset shrinks it
+toward the centre. Circle keeps your offset ready for the next switch. **Centre Drift X/Y**
+moves the local centre by that many pixels per turn in either sweep direction.
+Drag **Centre** or the curved guide on the stage to move the array. Drag **Start** to set
+the radius and starting angle. Drag **End** to place the endpoint and add or remove turns. At a
+closed seam, grab Start from the middle and End from the surrounding ring, including just outside
+its outline. Drag **Drift** in any direction to steer successive turns. The distance from Centre
+to Drift indicates the displacement over one turn. Drag their connecting bar to move the array.
+
+Use **Easing** above the property track to change how values progress along the Array. **Global**
+applies across the whole track. **Per Segment** lets you select a stop and set how the next
+segment eases. The final stop's Ease picker is disabled. Choose which families to ease under **Apply to**.
+The curve thumbnails use the same named presets as Classic and Motion Tweens.
+The base Grid stays evenly spaced. In **Property Distribution**, choose **X** to repeat the
+progression across each row, or **Y** to repeat it down each column. **X + Y**, the
+default, samples in order across each row from Start, then continues onto the next
+row. The choice applies to all stops and their easing, including transforms, colour
+effects, and filters. A sampling axis with just one instance uses the start of the
+progression.
+
+Distribution changes the placement along Linear and Radial paths. **Back Out** can place copies past End
+or across a closed loop's seam.
+
+Both default stops start with the source instance's Transform, Colour Effect, and supported filter values.
+Click the property track to add a stop. The new stop copies all the values and the outbound ease
+from the stop immediately to its left. A stop inserted before the first copies the first.
+Drag a stop to move it or enter its position as a percentage. In **Transform**, drag a Scale or
+Rotation value horizontally or click it to type. **Lock scale** keeps the selected stop's
+proportions while editing. **Rotate instances** adds the distribution's rotation.
+Enter 720° at the end of a progression starting at 0° to turn the artwork twice. With a stop
+focused, use the arrow keys to nudge it, Shift for larger steps, or Delete to remove it.
+
+Open **Colour Effect** to change Alpha and choose a style. **Brightness** goes from black at
+−100% to white at +100%. **Tint** blends toward the colour you pick, at the percentage you set.
+**Advanced** gives Alpha, Red, Green, and Blue their own multipliers (−100% to 100%) and offsets
+(−255 to 255). Its Alpha multiplier is the same value as the Alpha field in the other styles.
+The **Colour Effect** target under **Easing** changes how all these values progress across the copies. Tint picker
+changes made before closing the picker undo together.
+
+Open **Filters** to see the source instance's filter stack. Each entry has its own collapsible
+card. Cards start collapsed. Click each header to expand it. Open cards stay open when you change
+stops or distribution modes. **Blur** offers X and Y sizes in stage pixels. **Drop Shadow** and **Glow** also offer
+Strength, a Colour picker, Quality, Inner, and Knockout. Drop Shadow has Angle, Distance, and
+Hide Object. **Bevel** offers Blur X/Y, Strength, Angle, Distance, separate Shadow and Highlight
+colour pickers with opacity, Quality, Type (Inner, Outer, Full), and Knockout. A Drop Shadow or
+Bevel angle going from 350° to 10° passes through 0°. **Gradient Glow** and **Gradient Bevel**
+offer the same blur, strength, offset, quality, type, and knockout controls, with a gradient ramp
+and the same shortest-arc angle behaviour. Every copy keeps the source's filter order, on/off
+states, and Blur quality.
+
+In either gradient filter card, select a ramp marker to edit its colour and opacity. Drag it or
+use its percentage field to move it between neighbouring markers. Gradient Glow pins the first
+marker at 0%. Gradient Bevel pins the midpoint at 50%, and its neighbouring markers stay on
+their original side of the midpoint. Both pinned markers stay transparent. The source filter
+determines the ramp's marker count and order. Select a different Array stop on the upper track
+to set different ramp values for the same markers.
+
+**Adjust Color** has draggable and typeable Brightness, Contrast, and Saturation fields from
+−100 to 100 and Hue from −180° to 180°. A Hue transition from −180° to 180° goes through 0°.
+It runs in the source's filter stack and works alongside the Array stop's **Colour Effect**.
+An off Adjust Color card shows its original settings read-only.
+
+Use **Filters** under **Easing** to ease the numbers, colours, and matching ramp positions.
+Quality, Type, and switches hold their value until the next authored Array stop.
+Edits from one opening of a filter colour picker undo together.
+
+**Commit As** at the bottom of the Array panel defaults to **Spatial Array**, which keeps the instances shown in the preview. **Create Unique Symbols** is off by default. Turn it on to give
+each Array instance its own editable Symbol definition and timeline. Names continue
+from the highest numbered sibling in the source folder, so Box_8 is followed by
+Box_9 even if earlier numbers are unused. The original Symbol and its other
+instances keep their existing references. Nested Symbols and shared assets remain
+shared. Transforms, colour, alpha, and filters remain editable on the instances.
+Undo removes the new definitions and restores the original placement. Redo
+restores the same definitions and instances.
+
+Linear Arrays can also **Commit As › Timeline Animation**. Click **Commit**,
+enter a duration of at least two frames, then choose **Classic Tween** or
+**Hold Keyframes**. The dialog shows the duration in seconds at the document's
+frame rate. Duration defaults to one second, rounded to whole frames. The panel
+remembers your entered duration while the Array session is active. The animation starts at the playhead and uses one instance of the
+existing Symbol. **Cancel** in the dialog returns to the Array preview.
+
+**Classic Tween** creates editable keyframes at Start, End, and authored
+property stops. **Hold Keyframes** makes the Symbol jump between the actual
+Array samples. For example, eight samples over 48 frames produce eight poses,
+including the final pose at frame 48. If poses land on the same frame, the dialog lists the numbered stops or samples
+and their frames. **Use N frames** sets the shortest valid duration when one is
+available. Click **Create Animation** to apply it. Separate coincident stops
+in the Array editor. If Classic Tween reports an incompatible ease
+or property transition, adjust the Array settings or use Hold Keyframes.
+
+Timeline commit requires a compatible source keyframe on a normal artwork
+layer with no overlapping destination content. It preserves the draft if
+validation fails.
+
+For a **Radial › Circle** Array, choose **Timeline Animation** to create one
+native **Motion Tween**. You can use either sweep direction and a partial arc
+or a full 360° loop. The Symbol reaches End on the final exposure frame, even
+when it coincides with Start. Edit the generated curve with AniCraft's ordinary
+Motion Path tools. To ease movement along the path, enable **Distribution**
+in **Easing** and use a monotonic preset such as Quad, Cubic, Quart, Quint,
+Sine, or Circ. **Global** eases the whole path. **Per Segment** eases between
+successive stop positions. Back, Bounce, and Elastic cannot ease Distribution
+because they overshoot or reverse direction. Property stops keep their timing
+and can animate scale, rotation, alpha, supported colour effects, and parameters
+of the existing filters. Open **Motion Editor** to edit the generated property keys
+and their Per Segment easing independently of the path. **Use N frames**
+resolves stops that land on the same frame.
+
+Constant filter settings carry over. Filter ramp positions and bevel type
+must stay constant. Nonlinear Global easing across intermediate stops and
+some mixed colour effects or overshoots are unavailable. With nonlinear
+Distribution, **Rotate** follows path progress and the Rotation keys add their
+own rotation. With Linear Distribution, **Rotate** combines both where the
+ease is compatible. Turn
+Rotate off for an offset transformation point, and use transforms that keep
+registration on the path.
+
+For **Radial › Spiral**, choose **Timeline Animation** to follow a signed sweep
+through one or more turns. **Spiral Offset** changes the radius and
+**Centre Drift X/Y** moves the centre per turn. Enable **Distribution** to ease
+angular progress with the same Global and Per Segment presets as Circle.
+Property stops keep their own timing and easing. Motion Path tools can reshape
+the curve while keeping its pacing, and **Rotate instances** adds the signed,
+eased sweep to the authored Rotation keys, including full turns.
+
+When an inward Spiral reaches zero radius, the Symbol follows the drifting
+centre in a straight line or holds at the centre if drift is zero. Rotation
+can continue during the hold. If a very long or complex Spiral exceeds native
+path limits, shorten the sweep or reduce its size. Splitting a Spiral Motion
+Tween during a zero-radius stationary hold may discard the remaining
+path-driven rotation in the new tail span.
+
+Either output commits in one document undo step. The next Array starts with
+defaults at the newly selected symbol's position. **Cancel**, **Escape**, or choosing **None** restores the
+original artwork and selection and retains the unfinished settings for the selected source.
+Picking another source clears those settings. Dim Stage and handle visibility carry over.
+If you hide the panel, use **Show Array** above the stage to return to the preview. Use
+**Reset Settings to Defaults** to clear the remembered geometry and stops.
 
 ### Grouping
 
@@ -671,7 +940,8 @@ animate the colour effect too (see [Tweens](tweens.md)).
 Movie clip and button instances can also have **Filters** and **Blending**, as in Animate.
 Convert your artwork to a movie clip symbol first (see
 [Symbols and the Library](symbols-and-library.md)). Text takes filters as it is, with no
-symbol needed (see [Text](text.md#filters-on-text)).
+symbol needed (see [Text](text.md#filters-on-text)). A whole layer, or one keyframe of it, can
+have them too, whatever is drawn on it (see [Layer effects](timeline.md#layer-effects)).
 
 **Filters**: choose **Add filter** under Filters in Properties, and stack as many as you like:
 **Drop Shadow**, **Blur**, **Glow**, **Bevel**, **Gradient Glow**, **Gradient Bevel** and
@@ -766,7 +1036,9 @@ Not in AniCraft yet: gradient and bitmap strokes; a transformation point that a 
 or a drawing object keeps after it is deselected, the transformation point of instances in
 Animate files, and transformation points and origins with Edit Multiple Frames; picking a colour
 from outside the AniCraft window; previews in the Expand Fill and Soften Fill Edges dialogs; swatch folders, bitmap swatches and the
-swatches inside Animate files; moving the Envelope's handles from the keyboard; reading a
+swatches inside Animate files; moving the Envelope's and Distort's handles from the keyboard; handles on the stage for a
+primitive's corner radius and angles (they are in Properties), and primitives read from Animate
+files; a live preview in the Advanced Smooth and Advanced Straighten dialogs; reading a
 pen's tilt on Windows, macOS and Linux (the brushes' tilt settings are ready for it); bitmap
 and art brushes; and Animate's ragged, stipple and hatched line styles (drawn
 solid when you open an Animate file).
