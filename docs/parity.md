@@ -32,9 +32,9 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Area | Done (ours included) | Partial | Missing | Won't do |
 |---|---|---|---|---|
 | Workspace and panels | 24 | 5 | 3 | 2 |
-| Tools | 22 | 8 | 3 | 1 |
+| Tools | 23 | 8 | 3 | 1 |
 | Drawing model | 19 | 3 | 1 | 0 |
-| Colour | 8 | 1 | 2 | 2 |
+| Colour | 9 | 1 | 1 | 2 |
 | Text | 9 | 4 | 5 | 2 |
 | Symbols and Library | 15 | 3 | 2 | 0 |
 | Timeline | 20 | 3 | 4 | 0 |
@@ -47,17 +47,17 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Video | 2 | 2 | 2 | 2 |
 | Interactivity and scripting | 6 | 4 | 5 | 3 |
 | Publishing and export | 11 | 2 | 3 | 7 |
-| Import formats | 6 | 3 | 6 | 2 |
+| Import formats | 7 | 4 | 5 | 2 |
 | Assets and sharing | 4 | 1 | 2 | 4 |
 | Accessibility | 4 | 2 | 1 | 0 |
 | Preferences and shortcuts | 6 | 2 | 0 | 1 |
 | Automation | 4 | 2 | 1 | 1 |
-| **All** | **215** | **56** | **50** | **27** |
+| **All** | **218** | **57** | **48** | **27** |
 
 The counts are of the rows below, so they weigh a small feature like a large one. The backlog,
 not this table, says what matters most.
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 17 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 331 unknown.**
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 19 yes, 1 no (window 1, os 0, engine-gap 0), 0 partial, 330 unknown.**
 The **Headless** column at the end of each table says whether `anicraft-cli` and its MCP server (`anicraft-cli mcp`) can do the feature without the desktop window. An empty cell is `unknown`, the starting value. A row can be `yes` only when it cites a command id from the registry the CLI and the MCP server load (see the [command reference](guide/reference/commands.md)); the first rows are marked (a few more already cite ids, such as `align.match_width`, and can be checked next), and `yes` is never written without one. A checked row that isn't reachable says `no (<reach>)` or `partial (<reach>)`, where the reach is `window` (needs the desktop window, a dialog or the pointer), `os` (needs an OS or online service the engine doesn't wrap) or `engine-gap` (could be a command, isn't one yet). A `partial` row's notes also say which part a headless client can do. Update the counts here when you mark rows.
 
 ## Workspace and panels
@@ -69,7 +69,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Workspace presets, saved workspaces, reset | **done** | Essentials, Animator, Designer and your own. |
 | Several documents open as tabs | **partial** | [ADR 0112](adr/0112-several-documents-open-at-once.md). Missing: a tab pulled into its own window, reopening the last session (P-050). |
 | Start screen with presets, recent files and templates | **done** | [ADR 0059](adr/0059-files-from-the-desktop-recent-files-and-start-screen.md), [ADR 0065](adr/0065-templates-svg-into-the-library-and-drops-on-the-timeline.md). |
-| Tools panel | **partial** | Fixed on the left, one button per tool. Missing: tools grouped under one button with a flyout, a panel that reflows as it widens or moves, a custom tool set (P-024; [#198](https://github.com/storytold/anicraft/issues/198), [#246](https://github.com/storytold/anicraft/issues/246)). |
+| Tools panel | **partial** | The panel docks or floats, related tools share flyouts with remembered choices, and the colour swatches stay visible while tools scroll ([#887](https://github.com/storytold/anicraft/issues/887)). Left under P-024: resize the standalone docked rail so its tools reflow ([#198](https://github.com/storytold/anicraft/issues/198), [#885](https://github.com/storytold/anicraft/issues/885)), and customize the tool set. |
 | Properties panel that follows the selection (document, tool, frame, object) | **done** | Mixed values shown for several objects. |
 | Timeline panel | **done** | See Timeline. |
 | Library panel | **done** | See Symbols and Library. |
@@ -110,6 +110,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Lasso | **done** | Freehand loop selection ([#515](https://github.com/storytold/anicraft/issues/515)); cuts raw shapes and selects objects wholly inside (`raw.select_area`, [ADR 0136](adr/0136-the-third-issue-batch-what-merged-what-is-held.md)). |
 | Polygon (lasso) | **done** | A mode of the Lasso (its options): click corners, double-click, Enter or the first corner closes ([#531](https://github.com/storytold/anicraft/issues/531), [ADR 0142](adr/0142-distort-primitives-and-the-magic-wand.md)). The corners go to the Lasso's command, `raw.select_area`. | yes |
 | Magic Wand | **done** | A mode of the Lasso: a click selects the joined area of near colour in a broken-apart bitmap, cut along its edge, with Threshold and Smoothing (`raw.select_wand`, [#538](https://github.com/storytold/anicraft/issues/538), [ADR 0142](adr/0142-distort-primitives-and-the-magic-wand.md)). Bitmaps up to 4096 × 4096; a very ragged edge is evened out and says so, or is refused. | yes |
+| Lasso Fill | **done** | Two more modes of the Lasso: a freehand loop, or straight sides between clicked corners (Polygon Fill), fills the area it encloses with the fill colour on release or close, in the Brush's paint mode (Paint Selection and Paint Inside clip it), as one undo step (`paint.lasso_fill`, [#930](https://github.com/storytold/anicraft/issues/930)). Fills are vector, so their edges are always anti-aliased; there is no separate switch. | yes |
 | Pen, with Add, Delete and Convert Anchor Point | **done** | [ADR 0115](adr/0115-pen-parity-and-keep-area-tweens.md). Add, delete and convert are gestures of the Pen and Subselection, not tools of their own. |
 | Text | **partial** | See Text. Typing happens in a field beside the stage, not in the block itself (P-019; [#303](https://github.com/storytold/anicraft/issues/303)). |
 | Line | **done** | |
@@ -120,7 +121,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Classic Brush | **done** | Tips, pressure, five paint modes ([ADR 0033](adr/0033-brush-tool.md), [ADR 0080](adr/0080-drawing-parity-leftovers.md)). |
 | Paint Brush (strokes with a brush look) | **partial** | [ADR 0068](adr/0068-brush-library-pressure-curves-and-the-paint-brush.md), [ADR 0093](adr/0093-tilt-textured-brushes-and-profiles-in-the-merge.md): width-profiled strokes, a brush library made of parameters. Missing: art and pattern brushes drawn from artwork (P-028). |
 | Fluid Brush | **partial** | Pressure curves, velocity, tapers and smoothing exist as Brush settings ([ADR 0068](adr/0068-brush-library-pressure-curves-and-the-paint-brush.md)); there is no separate tool. Stroke response is the complaint in [#287](https://github.com/storytold/anicraft/issues/287) and outside PR [#336](https://github.com/storytold/anicraft/issues/336) (P-028). |
-| Pressure and tilt from a tablet | **partial** | Pressure on Windows, macOS and X11. Missing: Linux Wayland (outside PR [#320](https://github.com/storytold/anicraft/issues/320)), tilt on desktop systems (the window library doesn't report it) (P-014; [#290](https://github.com/storytold/anicraft/issues/290)). |
+| Pressure and tilt from a tablet | **partial** | Pressure on Windows, macOS, X11, Xwayland and native Wayland. On native Wayland, once a pen is used over the editor, secondary views stay inside the editor and pen input does not reach client-side title bars. Missing: tilt on desktop systems (the window library doesn't report it) (P-014; [#290](https://github.com/storytold/anicraft/issues/290)). |
 | Eraser, with modes and the Faucet | **done** | [ADR 0034](adr/0034-eraser-and-eyedropper.md); **Match Brush tip** shares the Brush's tip settings ([#636](https://github.com/storytold/anicraft/issues/636)). Pressure on the eraser is missing. |
 | Paint Bucket, with gap closing | **done** | [#57](https://github.com/storytold/anicraft/issues/57) can close. |
 | Ink Bottle | **done** | |
@@ -172,7 +173,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 |---|---|---|---|
 | Stroke and fill colours, swap, black and white, none | **done** | |
 | Colour picker: swatches, mixer, hex, alpha | **done** | [#432](https://github.com/storytold/anicraft/issues/432) to [#437](https://github.com/storytold/anicraft/issues/437); a selected solid fill also has a Fill alpha row directly in Properties ([#645](https://github.com/storytold/anicraft/issues/645)). |
-| Live preview on the artwork while pointing at a swatch | **missing** | P-025 ([#436](https://github.com/storytold/anicraft/issues/436)). |
+| Live preview on the artwork while pointing at a swatch | **done** | [#436](https://github.com/storytold/anicraft/issues/436). The picker's swatch under the pointer shows on the selected shapes' fills or strokes (from Properties or the Colour panel) or on the stage colour, until the pointer leaves; only the stage's picture changes, never the document or undo. A gradient or bitmap fill is not previewed (a solid swatch doesn't replace it in the picker either). | no (window) |
 | Solid, linear and radial fills; overflow modes; linear RGB; focal point | **done** | [ADR 0074](adr/0074-gradient-editor-gradient-transform-and-lock-fill.md). |
 | Bitmap fills | **done** | |
 | Gradient and bitmap strokes | **missing** | Proposed in [ADR 0080](adr/0080-drawing-parity-leftovers.md) (P-032). |
@@ -446,7 +447,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | SWF artwork | **missing** | Needs a clean-room and licence decision first (P-048; [#172](https://github.com/storytold/anicraft/issues/172)). |
 | SVG | **done** | [ADR 0021](adr/0021-svg-clips-masks-text.md). Missing: matching the stage to the SVG ([#155](https://github.com/storytold/anicraft/issues/155), P-038). |
 | PNG, JPEG | **done** | |
-| GIF (animated, as frames), BMP, WebP, TIFF | **missing**? | PNG and JPEG are read; no reader for the others was found (P-037). |
+| GIF (animated, as frames), BMP, WebP, TIFF | **partial** | BMP, WebP and GIF import as still bitmaps (first frame only for animated GIF and WebP; animated GIF frames also import through `file.import_video` via ffmpeg). Missing: native animated GIF/WebP frame import and TIFF (P-037). |
 | Image sequences as frames | **partial**? | Files dropped together are routed by type ([ADR 0059](adr/0059-files-from-the-desktop-recent-files-and-start-screen.md)); numbered files becoming successive keyframes was not verified (P-037). |
 | Illustrator files, with layers | **won't do** as such | A proprietary format. SVG and the vector clipboard (P-038) are the route. |
 | Photoshop files, with layers | **missing** | The layer format is documented publicly; a candidate through craft-libs (P-038). |
@@ -457,6 +458,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Colour palettes: `.gpl`, our JSON | **done** | |
 | Colour palettes: Adobe formats | **won't do** | Proprietary. |
 | Data tables: CSV, TSV, JSON | **ours** | [ADR 0118](adr/0118-data-tables-that-drive-animation.md). |
+| Lottie and dotLottie animations | **ours** | [ADR 0146](adr/0146-opening-lottie-animations-and-what-rive-needs.md); [opening Lottie animations](guide/opening-animate-files.md#lottie-animations). Shape layers, solids and precompositions as layers and symbols; layer movement as motion tweens with their eases and holds. Missing (each named in the report): animated paths, mattes, images, text, trim paths and the other modifiers, parenting as parent layers (P-062). Rive is held (P-063). | yes: `file.open` |
 
 ## Assets and sharing
 

@@ -18,10 +18,27 @@ Fonts: builds embed Inter, JetBrains Mono, Noto Sans Georgian (the interface off
 checkout, or when one is found next to the repository (ADR 0005). Otherwise they use the
 built-in fallback fonts.
 
-Sound output (ADR 0020) uses `cpal`, which on Linux and the BSDs builds against ALSA: install
+Sound output (ADR 0020) uses `cpal`, which builds against ALSA on Linux. Install
 `libasound2-dev` and `pkg-config` (Debian/Ubuntu), `alsa-lib-devel` (Fedora) or `alsa-lib`
-(Arch, FreeBSD). `cargo build --no-default-features` leaves sound output out (playback is
+(Arch). On FreeBSD, run a PulseAudio-compatible server in the user session. `cargo build --no-default-features` leaves sound output out (playback is
 silent; import, waveforms and audio export still work). Tests never open an audio device.
+
+### Native UI verification
+
+Use the same executable for native screenshots and interactive review that the reviewer will
+launch. For the standard Windows debug build, run `cargo build --locked --bin anicraft` from
+the checkout and launch `target/debug/anicraft.exe` explicitly. Confirm Cargo completed
+successfully and record the resolved executable path with the review results.
+
+If Windows reports `Access is denied` while replacing `target/debug/anicraft.exe`, the file
+can still be an older build. Check running AniCraft processes by executable path.
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'anicraft.exe'" | Select-Object ProcessId,ExecutablePath
+```
+
+Save any open work and close the instance using that path normally. Rebuild and verify a fresh
+launch from the standard path before reporting the UI check as passed.
 
 ### The user guide
 
@@ -49,6 +66,52 @@ its parity tests run on the graphics card, else on a software adapter (lavapipe;
 skip without either; `ANICRAFT_TEST_GPU=software` forces the software adapter and
 `WGPU_BACKEND=dx12|vulkan|metal` picks the backend. `cargo run --release -p anicraft-gpu
 --example gpu_bench` prints timings and parity.
+
+## Test corpora
+
+Real files are the importers' best oracles. Large or third-party ones never go into this
+repository: they are fetched at pinned versions and checked against sha256 manifests. Every
+corpus file follows the fixture rules of the Craft clean-room standard (§4, summarised under
+*Contributing corpus files* below).
+
+| Where | What | Source and licence | Pinned by |
+|---|---|---|---|
+| `crates/xfl/tests/corpus/` | XFL packages written by hand from public descriptions of the format, one per area, with golden renders in the engine's tests (ADR 0035) | ours, committed (MIT OR Apache-2.0) | the repository |
+| `ANICRAFT_FLA_CORPUS=<folder>` | EDAP Tools' public sample rigs and templates, as Flash 8–CS4 binary `.fla` and as Animate `.fla` (ADR 0120) | EDAP Tools, CC BY-NC-SA 3.0: never committed, fetched from their URLs | `crates/fla/tests/corpus.tsv` (URL and sha256 per file) |
+| [storytold/anicraft-corpus](https://github.com/storytold/anicraft-corpus) `animate/` | Documents Animate saved, built from scratch by our generator script: motion tweens, classic eases, shape tweens (P-023 first), each with an `expect.json` of what the script built | ours (MIT OR Apache-2.0) | its `SHA256SUMS`; AniCraft's pin comes with the first tests |
+
+```sh
+scripts/fetch-fla-corpus.sh <folder>                 # download, check each sha256, unpack
+ANICRAFT_FLA_CORPUS=<folder> cargo test -p anicraft-fla
+```
+
+The fetched corpora are opt-in locally: their tests run only when their folder is given, so a
+plain `cargo test` neither downloads nor needs them. Before you finish a change to `crates/fla`,
+`crates/xfl` or `crates/flamedia`, run the tests with the corpus.
+
+### Contributing corpus files
+
+* **What may go in** (clean-room standard, §4): a file we generate with a committed script from
+  our own inputs; a file others published for their own purposes, from its original source
+  (committed only when its licence is on the licence list, otherwise listed in a manifest with
+  its pinned URL, sha256 and licence and fetched by the tests); or a file a person made with an
+  app they hold a licence for, owns and releases under a listed licence, with no third-party
+  assets (fonts, stock media, presets, templates) and no personal data. Nothing else, and never
+  a file from someone's disk that isn't one of these.
+* **Provenance in the same change**: source (URL and version, or script and inputs, or maker),
+  licence and how it was obtained, in the manifest or `ATTRIBUTION.md`.
+* **Files made in Animate** go in [storytold/anicraft-corpus](https://github.com/storytold/anicraft-corpus),
+  never in this repository: add a case to its generator (`tools/animate-jsfl/generate.jsfl`),
+  and a person on the team runs it in Animate and commits the output with its manifest. Agents
+  write and review the generator but never run it or operate Animate (clean-room standard, §2
+  and §4.3). We don't ask anyone else to make files for the project.
+* **What tests may check**: what a file holds and what its maker set (an `expect.json` is the
+  generator's own inputs). Animate's rendered pictures are for people to compare by eye: no test
+  compares pixels with them or fits anything to them until craft-contrib decides how
+  measurements from a proprietary app's output may be used (clean-room standard, §2.3).
+* **Small files**: a 320 × 180 stage, a few layers, a few seconds; no file the tests don't read.
+* **Pins only move forward in a reviewed PR**, and the corpus repository never rewrites
+  history, so every old pin stays fetchable.
 
 ## CI
 

@@ -200,7 +200,8 @@ fn a_call_through_the_port_matches_the_headless_server() {
 #[test]
 fn a_call_that_waited_past_its_deadline_does_not_run() {
     let (reply, answer) = channel();
-    let r = Request { roots: Arc::new(Roots::none()), name: "anicraft_run".into(), arguments: json!({"command": "draw.rect", "params": {"x": 0, "y": 0, "w": 5, "h": 5}}), deadline: Instant::now(), reply };
+    let reply: Reply = Box::new(move |result| reply.send(result).unwrap());
+    let r = Request::new("anicraft_run".into(), json!({"command": "draw.rect", "params": {"x": 0, "y": 0, "w": 5, "h": 5}}), Arc::new(Roots::none()), Instant::now(), reply);
     assert!(r.expired() && r.changes_document());
     let mut s = Session::default();
     r.run(&mut s);
@@ -353,4 +354,12 @@ fn a_silent_connection_is_closed_and_a_known_one_may_idle() {
     assert!(closed(&mut silent), "nothing sent: the app hangs up");
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(send(&mut known, &hello)["ok"], true, "a client that sent the token is not timed out");
+}
+
+#[test]
+fn debug_output_hides_the_token() {
+    let c = ControlFile { port: 1, token: "s3cret-token".into(), pid: 1, version: String::new() };
+    assert!(!format!("{c:?}").contains("s3cret-token"));
+    let i = parse_request(r#"{"id":1,"token":"s3cret-token","method":"hello"}"#).unwrap();
+    assert!(!format!("{i:?}").contains("s3cret-token"));
 }
