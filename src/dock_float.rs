@@ -165,7 +165,7 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
         builder = builder.with_position(at);
     }
     let builder = crate::platform::secondary_window(builder);
-    let settings = app.show_prefs && crate::windows::settings_open(ctx);
+    let settings = (app.show_prefs || app.doc_settings.is_some()) && crate::windows::settings_open(ctx);
     let shortcuts = app.shortcuts.clone();
     // The window's surface is set up and drawn inside the call (ADR 0105).
     let paused = crate::gpu_stage::paused();

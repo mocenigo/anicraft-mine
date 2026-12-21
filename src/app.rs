@@ -5261,7 +5261,7 @@ impl eframe::App for App {
             tablet.raw_input_hook(ctx, raw);
             embed_viewports_for_pen(ctx, &mut self.pen_embedded, tablet.wayland_reader_started(), tablet.sample().is_some());
         }
-        if self.show_prefs {
+        if self.show_prefs || self.doc_settings.is_some() {
             crate::windows::guard_settings(ctx, raw);
         }
         let Some(at) = self.shot_click.get() else { return };
@@ -5433,6 +5433,9 @@ impl App {
             }
             if platform::OS == platform::Os::Mac {
                 self.show_prefs = false;
+                if matches!(r, platform::SystemRequest::Quit) {
+                    self.doc_settings = None;
+                }
             }
             // Nor a document while a question is open (the overwrite one after Save As, say).
             if self.modal_open() && matches!(r, platform::SystemRequest::Open(_)) {
@@ -5442,7 +5445,7 @@ impl App {
             self.system_request(r);
         }
         let native_close = !self.allow_close && self.shot.is_none() && ctx.input(|i| i.viewport().close_requested());
-        let settings = self.show_prefs && crate::windows::settings_open(&ctx);
+        let settings = (self.show_prefs || self.doc_settings.is_some()) && crate::windows::settings_open(&ctx);
         if settings && native_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
