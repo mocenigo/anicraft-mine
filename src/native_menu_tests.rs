@@ -48,3 +48,17 @@ fn redo_is_shift_cmd_z_and_the_system_keys_are_kept() {
         assert!(app.keymap.owner(k).is_none(), "{k} is the system's");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_menu_quit_uses_the_dock_request_while_settings_are_open() {
+    let mut app = app();
+    let ctx = egui::Context::default();
+    app.run("layer.new", serde_json::json!({}));
+    app.show_prefs = true;
+    crate::menus::run_native(&mut app, &ctx, &Act::Quit);
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))), ..Default::default() };
+    let out = ctx.run_ui(input, |ui| app.frame(ui));
+    assert!(app.tabs.asking() && !app.allow_close);
+    assert!(!out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close));
+}
