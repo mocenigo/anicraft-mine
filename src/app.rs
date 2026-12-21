@@ -3828,7 +3828,10 @@ impl App {
 
     /// Any modal (prompt, confirmation, close guard) is open: global shortcuts pause.
     pub fn modal_open(&self) -> bool {
-        self.array_quit_pending || self.array_panel.timeline_modal_open() || self.document_modal_open() || (platform::OS == platform::Os::Mac && self.show_prefs && self.shot.is_none())
+        self.array_quit_pending
+            || self.array_panel.timeline_modal_open()
+            || self.document_modal_open()
+            || (platform::OS == platform::Os::Mac && self.show_prefs && self.shot.is_none())
     }
 
     pub(crate) fn document_modal_open(&self) -> bool {
