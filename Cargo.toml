@@ -172,6 +172,8 @@ cpal = { git = "https://github.com/storytold/cpal", rev = "a75dc0d8110096ce65e92
 # objc2 / objc2-app-kit / objc2-foundation are the versions wgpu already brings on macOS.
 [target.'cfg(target_os = "macos")'.dependencies]
 fmv-macos-events = "=0.1.0"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication"] }
 # Waits for the answer of a file dialog shown as a sheet (`platform::start_file_dialog`).
 pollster.workspace = true
 
