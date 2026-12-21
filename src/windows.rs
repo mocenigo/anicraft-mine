@@ -72,7 +72,11 @@ pub fn settings(
         let (opening, active, root) =
             ctx.input(|i| (!i.raw.viewports.contains_key(&id), i.raw.viewports.values().any(|v| v.focused == Some(true)), i.viewport().outer_rect));
         // Keep the dialog above the editor through a focus change, but never above other apps.
-        builder = builder.with_window_level(if crate::platform::settings_active(active) { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal });
+        builder = builder.with_window_level(if crate::platform::settings_active(active) {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        });
         if opening {
             builder = builder.with_inner_size(size).with_clamp_size_to_monitor_size(true);
             if let Some(rect) = root {
