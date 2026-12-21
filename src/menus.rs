@@ -1138,8 +1138,8 @@ pub(crate) fn run_native(app: &mut App, ctx: &egui::Context, act: &Act) {
         Act::Recent(id, params) => crate::recent::open_or_run(app, id, params),
         Act::About => app.show_about = true,
         Act::Settings => app.open_prefs(),
-        // Through the close guard, so unsaved work is never lost.
-        Act::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        // Like Dock Quit, wait for a pending file sheet before asking about unsaved tabs.
+        Act::Quit => platform::push_request(platform::SystemRequest::Quit),
         Act::StartScreen => crate::start::open(app),
         Act::CloseDocument => crate::tabs::close_active(app),
         Act::CloseAll => crate::tabs::close_all(app),
