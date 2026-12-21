@@ -53,7 +53,9 @@ pub fn params(d: &DocSettings) -> serde_json::Value {
 pub fn window(app: &mut App, ctx: &egui::Context) {
     let Some(d) = &mut app.doc_settings else { return };
     let (mut submit, mut cancel) = (false, false);
-    crate::windows::new(ctx, tr!("Document Settings")).id(egui::Id::unique("doc_settings")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -80.0]).show(ctx, |ui| {
+    let title = tr!("Document Settings");
+    let window = crate::windows::new(ctx, title).id(egui::Id::unique("doc_settings")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -80.0]);
+    let closed = crate::windows::settings(ctx, title, egui::vec2(430.0, 230.0), app.shot.is_some(), window, |ui| {
         ui.set_min_width(340.0);
         let entered = |ui: &egui::Ui, r: &egui::Response| r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         form_row(ui, FORM_LABEL_DIALOG, tr!("Stage size"), |ui| {
@@ -84,9 +86,9 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             }
         });
     });
-    if submit {
+    if submit && !closed {
         accept(app);
-    } else if cancel {
+    } else if cancel || closed {
         app.doc_settings = None;
     }
 }
@@ -106,6 +108,21 @@ mod tests {
 
     fn app(ctx: &egui::Context) -> App {
         App::with_context(ctx, Session::new(Document::default()), Some(std::path::PathBuf::from("unused.png")))
+    }
+
+    #[test]
+    fn document_settings_stays_above_the_editor_and_escape_discards_edits() {
+        crate::windows::tests::dismiss_settings(|ctx, input| {
+            let mut app = app(ctx);
+            app.shot = None;
+            open(&mut app);
+            let width = app.s.doc.stage.width;
+            app.doc_settings.as_mut().expect("dialog opened").width = width + 1;
+            let mut out = ctx.run_ui(input, |_| window(&mut app, ctx));
+            out.textures_delta.clear();
+            assert!(app.doc_settings.is_none());
+            assert_eq!(app.s.doc.stage.width, width);
+        });
     }
 
     /// #505: Modify › Document Settings ran `doc.set_stage` with nothing to set, so nothing
