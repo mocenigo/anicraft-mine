@@ -115,7 +115,10 @@ pub fn settings(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub(crate) use tests::dismiss_settings;
+
+#[cfg(test)]
+mod tests {
     use super::*;
 
     pub(crate) fn dismiss_settings(show: impl FnOnce(&egui::Context, egui::RawInput)) {

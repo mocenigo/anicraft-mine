@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn document_settings_stays_above_the_editor_and_escape_discards_edits() {
-        crate::windows::tests::dismiss_settings(|ctx, input| {
+        crate::windows::dismiss_settings(|ctx, input| {
             let mut app = app(ctx);
             app.shot = None;
             open(&mut app);
