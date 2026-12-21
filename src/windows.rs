@@ -31,13 +31,13 @@ fn settings_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("anicraft_settings")
 }
 
-pub fn settings_open(raw: &egui::RawInput) -> bool {
-    raw.viewports.contains_key(&settings_id())
+pub fn settings_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(settings_id().0).unwrap_or_default())
 }
 
 /// A click in the editor must not edit the document behind a native settings dialog.
-pub fn guard_settings(raw: &mut egui::RawInput) {
-    if raw.viewport_id == egui::ViewportId::ROOT && settings_open(raw) {
+pub fn guard_settings(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if raw.viewport_id != settings_id() && settings_open(ctx) {
         raw.events.retain(|e| {
             matches!(
                 e,
@@ -61,6 +61,8 @@ pub fn settings(
     fallback: egui::Window<'_>,
     mut body: impl FnMut(&mut egui::Ui),
 ) -> bool {
+    // A failed native window can still have an entry in RawInput::viewports.
+    ctx.data_mut(|d| d.remove::<bool>(settings_id().0));
     if crate::platform::native_settings(ctx, screenshot) {
         let id = settings_id();
         let mut builder = egui::ViewportBuilder::default()
@@ -91,6 +93,7 @@ pub fn settings(
                     crate::a11y::name_own_title_bar(ui, title);
                     body(ui);
                 } else {
+                    ctx.data_mut(|d| d.insert_temp(id.0, true));
                     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(crate::theme::T.panel).inner_margin(10)).show(ui, &mut body);
                 }
                 close |= ui.input_mut(|i| {
@@ -134,8 +137,9 @@ mod tests {
         let press =
             Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
         root.events.push(press.clone());
-        guard_settings(&mut root);
-        assert!(root.events.is_empty());
+        guard_settings(&ctx, &mut root);
+        assert_eq!(root.events.len(), 1, "a viewport entry alone must leave the fallback usable");
+        root.events.clear();
         let opened = std::rc::Rc::new(std::cell::Cell::new(false));
         let seen = opened.clone();
         egui::Context::set_immediate_viewport_renderer(move |ctx, vp| {
@@ -148,17 +152,27 @@ mod tests {
             let mut raw = egui::RawInput { viewport_id: id, ..Default::default() };
             raw.viewports.insert(id, ViewportInfo::default());
             raw.events.push(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
-            guard_settings(&mut raw);
+            guard_settings(ctx, &mut raw);
             let mut out = ctx.run_ui(raw, vp.viewport_ui_cb);
             out.textures_delta.clear();
         });
         root.viewports.entry(ViewportId::ROOT).or_default().focused = Some(true);
         show(&ctx, root.clone());
         assert!(opened.get());
-        root.viewports.remove(&id);
-        root.events.push(press);
-        guard_settings(&mut root);
-        assert_eq!(root.events.len(), 1);
+        for viewport in [ViewportId::ROOT, ViewportId::from_hash_of("floating_panel"), id] {
+            root.viewport_id = viewport;
+            root.events.push(press.clone());
+            guard_settings(&ctx, &mut root);
+            assert_eq!(root.events.len(), usize::from(viewport == id));
+        }
+        egui::Context::set_immediate_viewport_renderer(|_, _| {});
+        root.viewport_id = ViewportId::ROOT;
+        let mut out = ctx.run_ui(root.clone(), |_| {
+            settings(&ctx, "Test", egui::vec2(200.0, 100.0), false, new(&ctx, "Test"), |_| {});
+        });
+        out.textures_delta.clear();
+        guard_settings(&ctx, &mut root);
+        assert_eq!(root.events.len(), 1, "failed creation must restore fallback input");
     }
 
     /// Runs one frame of a 800 × 600 window with a 24 px bar, a window asked to sit at the very

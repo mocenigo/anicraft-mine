@@ -5261,7 +5261,9 @@ impl eframe::App for App {
             tablet.raw_input_hook(ctx, raw);
             embed_viewports_for_pen(ctx, &mut self.pen_embedded, tablet.wayland_reader_started(), tablet.sample().is_some());
         }
-        crate::windows::guard_settings(raw);
+        if self.show_prefs {
+            crate::windows::guard_settings(ctx, raw);
+        }
         let Some(at) = self.shot_click.get() else { return };
         // Press, release, then scroll what opened to its end (a menu's last items).
         self.shot_step += 1;
@@ -5420,7 +5422,6 @@ impl App {
         if let Some(p) = platform::picked_file() {
             self.open_picked(p);
         }
-        let settings = ctx.input(|i| crate::windows::settings_open(&i.raw));
         // Documents the system handed over while running (macOS: Finder, the Dock; ADR 0062).
         for r in platform::take_requests() {
             // Not while a file dialog is up (a sheet on macOS, the plug-in Browse… one too): its
@@ -5430,14 +5431,18 @@ impl App {
                 platform::push_request(r);
                 continue;
             }
+            if platform::OS == platform::Os::Mac {
+                self.show_prefs = false;
+            }
             // Nor a document while a question is open (the overwrite one after Save As, say).
-            if settings || (self.modal_open() && matches!(r, platform::SystemRequest::Open(_))) {
+            if self.modal_open() && matches!(r, platform::SystemRequest::Open(_)) {
                 platform::push_request(r);
                 continue;
             }
             self.system_request(r);
         }
         let native_close = !self.allow_close && self.shot.is_none() && ctx.input(|i| i.viewport().close_requested());
+        let settings = self.show_prefs && crate::windows::settings_open(&ctx);
         if settings && native_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }

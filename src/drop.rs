@@ -703,9 +703,13 @@ mod tests {
         assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("notes.txt")));
         assert!(app.confirm.is_none());
         // The Dock's Quit asks about unsaved work before closing the editor's window.
+        app.show_prefs = true;
         push_request(SystemRequest::Quit);
         frame(&mut app);
         assert!(app.tabs.asking() && !app.allow_close);
+        if crate::platform::OS == crate::platform::Os::Mac {
+            assert!(!app.show_prefs);
+        }
         assert_eq!(crate::tabs::asked_about(&app), ["walk.anicraft"]);
         crate::tabs::answer(&mut app, crate::tabs::Answer::Discard);
         let out = frame(&mut app);
