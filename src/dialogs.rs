@@ -855,7 +855,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
 
 #[test]
 fn settings_stays_above_the_editor_and_escape_closes_it() {
-    crate::windows::tests::dismiss_settings(|ctx, input| {
+    crate::windows::dismiss_settings(|ctx, input| {
         let mut app = App::with_context(ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
         app.shot = None;
         app.show_prefs = true;
