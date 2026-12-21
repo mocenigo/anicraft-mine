@@ -861,6 +861,20 @@ pub fn menu_inset() -> f32 {
 
 // ----- more than one window (ADR 0062) ---------------------------------------------------------
 
+/// Screenshots cover only the editor, so their dialogs stay inside it.
+pub fn native_settings(ctx: &egui::Context, screenshot: bool) -> bool {
+    OS == Os::Mac && !screenshot && !ctx.embed_viewports()
+}
+
+/// AppKit stays active even while neither of our windows has keyboard focus.
+pub fn settings_active(focused: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        return objc2_app_kit::NSApplication::sharedApplication(main).isActive();
+    }
+    focused
+}
+
 /// Where Test Movie plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MovieHost {
