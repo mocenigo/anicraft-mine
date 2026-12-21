@@ -54,7 +54,11 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     let Some(d) = &mut app.doc_settings else { return };
     let (mut submit, mut cancel) = (false, false);
     let title = tr!("Document Settings");
-    let window = crate::windows::new(ctx, title).id(egui::Id::unique("doc_settings")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -80.0]);
+    let window = crate::windows::new(ctx, title)
+        .id(egui::Id::unique("doc_settings"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, -80.0]);
     let closed = crate::windows::settings(ctx, title, egui::vec2(430.0, 230.0), app.shot.is_some(), window, |ui| {
         ui.set_min_width(340.0);
         let entered = |ui: &egui::Ui, r: &egui::Response| r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
