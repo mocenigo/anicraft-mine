@@ -5405,10 +5405,7 @@ impl App {
         }
         let native_close = !self.allow_close && self.shot.is_none() && ctx.input(|i| i.viewport().close_requested());
         let settings = self.show_prefs && crate::windows::settings_open(&ctx);
-        if settings && native_close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
-        let native_close = native_close && !settings;
+        let native_close = crate::windows::allow_close(&ctx, native_close, settings);
         let close_guarded = native_close && self.guard_native_close(&ctx);
         if self.glyph_check {
             // Fonts installed last frame are live now: can they draw the macOS key symbols?

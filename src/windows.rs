@@ -35,6 +35,15 @@ pub fn settings_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(settings_id().0).unwrap_or_default())
 }
 
+/// Close requests arrive in the viewport metadata even when the editor's events are filtered.
+pub fn allow_close(ctx: &egui::Context, requested: bool, settings: bool) -> bool {
+    if requested && settings {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        return false;
+    }
+    requested
+}
+
 /// A click in the editor must not edit the document behind a native settings dialog.
 pub fn guard_settings(ctx: &egui::Context, raw: &mut egui::RawInput) {
     if raw.viewport_id != settings_id() && settings_open(ctx) {
@@ -42,6 +51,7 @@ pub fn guard_settings(ctx: &egui::Context, raw: &mut egui::RawInput) {
             matches!(
                 e,
                 egui::Event::WindowFocused(_)
+                    | egui::Event::ModifiersChanged(_)
                     | egui::Event::PointerGone
                     | egui::Event::Key { pressed: false, .. }
                     | egui::Event::PointerButton { pressed: false, .. }
@@ -161,9 +171,22 @@ mod tests {
         assert!(opened.get());
         for viewport in [ViewportId::ROOT, ViewportId::from_hash_of("floating_panel"), id] {
             root.viewport_id = viewport;
-            root.events.push(press.clone());
+            root.events = vec![press.clone(), Event::ModifiersChanged(egui::Modifiers::NONE)];
             guard_settings(&ctx, &mut root);
-            assert_eq!(root.events.len(), usize::from(viewport == id));
+            assert!(matches!(root.events.last(), Some(Event::ModifiersChanged(_))));
+            assert_eq!(root.events.len(), 1 + usize::from(viewport == id));
+            root.events.retain(|e| !matches!(e, Event::ModifiersChanged(_)));
+        }
+        let dock = ViewportId::from_hash_of("floating_panel");
+        root.viewport_id = dock;
+        root.viewports.entry(dock).or_default().events.push(egui::ViewportEvent::Close);
+        for blocked in [true, false] {
+            let mut out = ctx.run_ui(root.clone(), |ui| {
+                let close = ui.input(|i| i.viewport().close_requested());
+                assert_eq!(allow_close(ui.ctx(), close, blocked), !blocked);
+            });
+            assert_eq!(out.viewport_output[&dock].commands.contains(&egui::ViewportCommand::CancelClose), blocked);
+            out.textures_delta.clear();
         }
         egui::Context::set_immediate_viewport_renderer(|_, _| {});
         root.viewport_id = ViewportId::ROOT;
