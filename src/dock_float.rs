@@ -224,7 +224,7 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
         } else {
             ui.input_mut(|i| shortcuts.iter().filter(|(m, _, id)| (m.command || m.ctrl || m.alt) && !id.starts_with("view.") && !id.starts_with("tool.")).filter_map(|(m, k, id)| i.consume_key(*m, *k).then_some(*id)).collect())
         };
-        (close, commands)
+        (crate::windows::allow_close(ui.ctx(), close, settings), commands)
     });
     drop(paused);
     for id in commands {

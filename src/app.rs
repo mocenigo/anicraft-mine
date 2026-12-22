@@ -463,6 +463,8 @@ pub struct App {
     pub trace: Option<crate::trace_dialog::TraceDialog>,
     /// Modify › Document Settings (#505): the dialog while it is open.
     pub doc_settings: Option<crate::doc_settings::DocSettings>,
+    /// A Quit question can switch tabs before the user cancels it.
+    suspended_settings: Option<(u64, crate::doc_settings::DocSettings)>,
     pub trace_last: anicraft_engine::trace::TraceSettings,
     /// Convert Audio to Keyframes and Auto Lip-Sync (ADR 0114): the dialog while it is open
     /// (its preview is a gesture it keeps open until OK or Cancel), and what it was last given.
@@ -927,6 +929,7 @@ impl App {
             shape_dialog: None,
             trace: None,
             doc_settings: None,
+            suspended_settings: None,
             trace_last: Default::default(),
             audio_keys: None,
             data_view: None,
@@ -5381,6 +5384,14 @@ impl App {
         if let Some(p) = platform::picked_file() {
             self.open_picked(p);
         }
+        if !self.allow_close
+            && !self.tabs.quitting()
+            && !self.array_quit_pending
+            && let Some((owner, draft)) = self.suspended_settings.take()
+            && crate::tabs::activate_id(self, owner)
+        {
+            self.doc_settings = Some(draft);
+        }
         // Documents the system handed over while running (macOS: Finder, the Dock; ADR 0062).
         for r in platform::take_requests() {
             // Not while a file dialog is up (a sheet on macOS, the plug-in Browse… one too): its
@@ -5390,8 +5401,11 @@ impl App {
                 platform::push_request(r);
                 continue;
             }
-            if matches!(r, platform::SystemRequest::Quit) && platform::OS == platform::Os::Mac {
-                self.doc_settings = None;
+            if matches!(r, platform::SystemRequest::Quit)
+                && platform::OS == platform::Os::Mac
+                && let Some(draft) = self.doc_settings.take()
+            {
+                self.suspended_settings = Some((self.tabs.active_id(), draft));
             }
             // Nor a document while a question is open (the overwrite one after Save As, say).
             if self.modal_open() && matches!(r, platform::SystemRequest::Open(_)) {
@@ -5402,10 +5416,7 @@ impl App {
         }
         let native_close = !self.allow_close && self.shot.is_none() && ctx.input(|i| i.viewport().close_requested());
         let settings = self.doc_settings.is_some() && crate::windows::settings_open(&ctx);
-        if settings && native_close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
-        let native_close = native_close && !settings;
+        let native_close = crate::windows::allow_close(&ctx, native_close, settings);
         let close_guarded = native_close && self.guard_native_close(&ctx);
         if self.glyph_check {
             // Fonts installed last frame are live now: can they draw the macOS key symbols?
