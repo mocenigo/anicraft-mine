@@ -512,7 +512,7 @@ fn drags_window(ui: &mut egui::Ui) {
     let drag = ui.interact(ui.max_rect(), ui.scope_id().with("window_drag"), Sense::DRAG);
     // A surface, not a button, for screen readers.
     drag.widget_info(|| egui::WidgetInfo::labeled(Role::Window, true, tr!("Status bar")));
-    if drag.drag_started() {
+    if drag.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
 }
@@ -4553,11 +4553,11 @@ mod tests {
     fn dragging_the_status_bar_moves_the_window_on_macos() {
         use egui::{Event, Modifiers, PointerButton, Pos2};
         let (w, h) = (1600.0, 940.0);
-        let drags = |from: Pos2| {
+        let drags = |from: Pos2, button| {
             let ctx = egui::Context::default();
             let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
             let mut started = false;
-            let press = |pressed| Event::PointerButton { pos: from, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let press = |pressed| Event::PointerButton { pos: from, button, pressed, modifiers: Modifiers::NONE };
             let moved = |by: f32| Event::PointerMoved(from + egui::vec2(by, -by));
             let steps = [vec![], vec![moved(0.0)], vec![press(true)], vec![moved(20.0)], vec![moved(40.0)]];
             for events in steps {
@@ -4570,9 +4570,12 @@ mod tests {
         };
         let mac = crate::platform::OS == crate::platform::Os::Mac;
         // The bar is the window's bottom strip: its middle, and its message at the left.
-        assert_eq!(drags(pos2(w / 2.0, h - 10.0)), mac);
-        assert_eq!(drags(pos2(20.0, h - 10.0)), mac);
+        assert_eq!(drags(pos2(w / 2.0, h - 10.0), PointerButton::Primary), mac);
+        assert_eq!(drags(pos2(20.0, h - 10.0), PointerButton::Primary), mac);
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            assert!(!drags(pos2(w / 2.0, h - 10.0), button));
+        }
         // Above the bar the stage and panels keep their drags.
-        assert!(!drags(pos2(w / 2.0, h / 2.0)));
+        assert!(!drags(pos2(w / 2.0, h / 2.0), PointerButton::Primary));
     }
 }
