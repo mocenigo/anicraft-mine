@@ -206,6 +206,7 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
 
 /// An onion option of the macOS menu bar's View › Onion Skin Options (its colours stay in the
 /// timeline's onion menu: a native menu has no colour buttons).
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnionOption {
     Outlines,
@@ -220,6 +221,7 @@ pub enum OnionOption {
 
 /// The options in the onion menu's order, each with its label and whether it is on; `None` between
 /// groups.
+#[cfg(any(target_os = "macos", test))]
 pub fn options(app: &App) -> Vec<Option<(OnionOption, String, bool)>> {
     let o = app.onion;
     let mut v = vec![
@@ -238,6 +240,7 @@ pub fn options(app: &App) -> Vec<Option<(OnionOption, String, bool)>> {
 }
 
 /// Chooses `option`, as its row in the onion menu does.
+#[cfg(target_os = "macos")]
 pub fn apply(app: &mut App, ctx: &egui::Context, option: OnionOption) {
     match option {
         OnionOption::Outlines => change(app, ctx, |o, _| o.outlines = !o.outlines),
