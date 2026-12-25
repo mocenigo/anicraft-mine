@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+* **Create Classic Tween, Create Shape Tween and Remove Tween act on every selected layer** (#985).
+  Selecting frames across layers and choosing **Insert › Create Classic Tween**,
+  **Insert › Create Shape Tween** or **Insert › Remove Tween** (or from the timeline's menus)
+  now creates or removes tweens on every selected layer whose span meets the selection, in one
+  undo step. **Remove Tween** stays available whenever at least one selected layer has a tween
+  in the selection, leaving layers without tweens unchanged.
+
 ## 0.4.0 (2026-12-19)
 
 * Brush strokes respond to shared tablet pressure on Windows, macOS, X11, Xwayland,
@@ -137,6 +144,12 @@
   the first time a click with the Selection tool takes one piece of merged drawing that has
   others joined to it, the status bar says that a double-click selects them all. It is said
   once; a preference remembers it.
+* **Moving artwork leaves a faint ghost and hides the selection box** (#592, #586, backlog P-057):
+  dragging a selection with the Selection tool, Free Transform (by its body), Subselection or Edit
+  Multiple Frames now keeps a faint picture of the artwork at its press position underneath the
+  live artwork until you let go. The Selection tool also hides the selection box and raw
+  selection stipple while the button is held (symbol instances and groups show a small unfilled
+  circle at their transformation point instead); Free Transform keeps its box and handles.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:

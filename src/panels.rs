@@ -258,7 +258,10 @@ fn rgba(c: Rgba) -> [u8; 4] {
 // ----- edit bar & status ------------------------------------------------------------------
 
 pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
-    ui.horizontal_centered(|ui| {
+    const ZOOM_WIDTH: f32 = 56.0;
+    const ZOOM_MENU_LABEL: &str = "   ";
+    let stage_size = format!("{} × {} px", app.s.doc.stage.width, app.s.doc.stage.height); // i18n-exempt: stage size, numbers and a unit
+    let breadcrumbs = |app: &mut App, ui: &mut egui::Ui| {
         // The scene being edited; the menu switches scenes and manages them.
         let name = app.s.doc.scenes.get(app.s.scene).map_or_else(|| tr!("Scene").to_string(), |s| s.name.clone());
         ui.horizontal(|ui| {
@@ -279,6 +282,9 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
                     );
                 });
 
+                if label_response.gained_focus() {
+                    label_response.scroll_to_me(None);
+                }
                 if label_response.clicked() {
                     app.playing = false;
                     app.frame_sel = None;
@@ -341,6 +347,9 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
                 );
             });
 
+            if scene_response.gained_focus() {
+                scene_response.scroll_to_me(None);
+            }
             scene_response.set_name(tr!("Scene"));
         });
         // The symbols open for editing (ADR 0045), as in Animate's edit bar: a click on one
@@ -362,8 +371,16 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
             ui.label(text(Type::Caption, "›"));
             if i + 1 == open.len() {
                 ui.label(text(Type::Body, name.clone()).strong());
-            } else if ui.link(text(Type::Body, name.clone())).on_hover_text(tr!("Back to this symbol")).clicked() {
-                back = Some(i + 1);
+            } else {
+                let link = ui.link(text(Type::Body, name.clone())).on_hover_text(tr!("Back to this symbol"));
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test_crumb_link"), link.id));
+                if link.gained_focus() {
+                    link.scroll_to_me(None);
+                }
+                if link.clicked() {
+                    back = Some(i + 1);
+                }
             }
         }
         if let Some(keep) = back {
@@ -372,14 +389,18 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.label(text(Type::Caption, "›"));
         let layer = app.s.active_layer().map_or("—".to_string(), |l| l.name.clone());
-        ui.label(text(Type::Body, layer).color(T.text_dim));
+        let _last = ui.label(text(Type::Body, layer).color(T.text_dim));
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test_last_crumb"), (_last.rect, ui.clip_rect())));
+    };
+    let view_controls = |app: &mut App, ui: &mut egui::Ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let ppp = ui.ctx().pixels_per_point();
             let z = app.view.zoom * ppp;
             let canvas = app.stage_cache.canvas;
             // The presets arrow alone opens the menu, as in Animate: clicking the text never does.
             // The arrow is an icon drawn over a blank button (the fonts may lack an arrow glyph).
-            let arrow = ui.menu_button("   ", |ui| {
+            let arrow = ui.menu_button(ZOOM_MENU_LABEL, |ui| {
                 if ui.selectable_label(false, tr!("Fit in window")).clicked() {
                     ui.close();
                     app.view.fit = true;
@@ -392,15 +413,21 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
             crate::icons::paint(ui.painter(), Rect::from_center_size(arrow.response.rect.center(), vec2(12.0, 12.0)), Icon::ChevronDown, if arrow.response.hovered() { T.icon_hot } else { T.icon });
+            if arrow.response.gained_focus() {
+                arrow.response.scroll_to_me(None);
+            }
             arrow.response.set_name(tr!("Zoom presets"));
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("zoom_arrow"), arrow.response.rect));
             // Enter submits the displayed percentage; other focus loss applies only edits.
             let was_editing = app.zoom_text.is_some();
             let mut draft = app.zoom_text.take().unwrap_or_else(|| ZoomDraft { text: format!("{:>4.0}%", z * 100.0), edited: false });
             let field = with_type(ui, Type::Data, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut draft.text).desired_width(56.0).char_limit(7)).named(tr!("Zoom"))
+                ui.add(egui::TextEdit::singleline(&mut draft.text).desired_width(ZOOM_WIDTH).char_limit(7)).named(tr!("Zoom"))
             });
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("zoom_field"), field.rect));
+            if field.gained_focus() {
+                field.scroll_to_me(None);
+            }
             if !was_editing && field.gained_focus() && !field.changed() {
                 // Type digits over digits, not over the percent sign.
                 draft.text = format!("{:.0}", z * 100.0);
@@ -424,11 +451,39 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
             }
             // Beside the zoom, as in Animate (#251): a toggle, on = the pasteboard is hidden.
             let clip = app.view.clip_to_stage;
-            if crate::timeline::icon_button(ui, tr!("Clip content outside the stage"), Some(clip), Icon::ClipStage).clicked() {
+            let clip_button = crate::timeline::icon_button(ui, tr!("Clip content outside the stage"), Some(clip), Icon::ClipStage);
+            if clip_button.gained_focus() {
+                clip_button.scroll_to_me(None);
+            }
+            if clip_button.clicked() {
                 app.view.clip_to_stage = !clip;
             }
-            let st = app.s.doc.stage;
-            ui.label(text(Type::Data, format!("{} × {} px", st.width, st.height)).color(T.text_faint)); // i18n-exempt: stage size, numbers and a unit
+            ui.label(text(Type::Data, &stage_size).color(T.text_faint));
+        });
+    };
+    let label_width = |label: &str, font| ui.painter().layout_no_wrap(label.to_owned(), font, T.text).rect.width();
+    let spacing = ui.spacing();
+    let button_width = |label| {
+        (label_width(label, crate::theme::font(Type::Body)) + 2.0 * spacing.button_padding.x).max(spacing.interact_size.x)
+    };
+    let view_width = label_width(&stage_size, crate::theme::font(Type::Data))
+        + button_width(ZOOM_MENU_LABEL)
+        + ZOOM_WIDTH + crate::theme::TARGET + 4.0 // Clip button, sized by timeline::icon_button.
+        + 3.0 * spacing.item_spacing.x;
+    // Reserve the controls first. Even on a very narrow Stage, leave room to
+    // scroll each group independently without moving the other one off screen.
+    let available = (ui.available_width() - spacing.item_spacing.x).max(0.0);
+    let crumb_width = (available - view_width).max((2.0 * crate::theme::TARGET).min(available * 0.5));
+    crate::theme::toolbar_scroll_bars(ui);
+    ui.horizontal_centered(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        let strip = || egui::ScrollArea::horizontal().min_scrolled_width(0.0).auto_shrink([false, false]);
+        strip().id_salt("stage_edit_overflow").max_width(crumb_width).show(ui, |ui| {
+            breadcrumbs(app, ui);
+        });
+        strip().id_salt("stage_view_overflow").show(ui, |ui| {
+            ui.set_min_width(view_width);
+            view_controls(app, ui);
         });
     });
 }
@@ -3430,6 +3485,68 @@ pub(crate) fn stroke_only(tool: Tool) -> bool {
     matches!(tool, Tool::InkBottle | Tool::PaintBrush | Tool::Pencil | Tool::Line)
 }
 
+/// The fill swatch of a tool's options, and the one edit path every Fill row shares (ADR 0074):
+/// a solid colour or None is written into `st` here; a type, stops or bitmap comes back for
+/// `colour_panel::apply_set`, which the caller runs once `st` is in the app's style. `fills`: the
+/// tool always fills (the Paint Bucket and the Brush), so the swatch shows its paint whatever
+/// `use_fill` says and None is not theirs to choose.
+pub(crate) fn fill_swatch(ui: &mut egui::Ui, st: &mut anicraft_engine::ToolStyle, bitmaps: &[(u64, String)], fills: bool) -> Option<crate::colour_panel::FillEdit> {
+    // What new shapes, the Paint Bucket and the Brush pour, in the one colour picker with the
+    // fill's type.
+    let paint = st.fill_paint();
+    let shown = (st.use_fill || fills).then_some(&paint);
+    let (r, edit) = crate::colour_panel::swatch(ui, shown, bitmaps);
+    let r = r.named(tr!("Fill colour")).on_hover_text(tr!("Fill: click for its colour and how clear it is, or a gradient or bitmap fill"));
+    // The colour well has no text of its own: its value says what it holds, No fill included.
+    let value = fill_value(shown);
+    ui.ctx().accesskit_node_builder(r.id, |node| node.set_value(value.as_str()));
+    a11y::focus_ring(ui, &r);
+    let set = settle_fill_edit(st, edit, fills);
+    if let Some(what) = fill_kind_label(st.fill_paint.as_ref()) {
+        ui.label(text(Type::Caption, what))
+            .on_hover_text(tr!("Set in the colour picker or picked with the Eyedropper. Choose Solid in the picker to fill with a colour again."));
+    }
+    set
+}
+
+/// What the fill swatch holds, for assistive technology: No fill, or the kind of paint it shows.
+fn fill_value(paint: Option<&Paint>) -> String {
+    match paint {
+        None => tr!("No fill").to_string(),
+        Some(Paint::Solid(c)) => tr!("Solid colour {hex}", hex = c.to_hex_alpha()),
+        Some(Paint::Linear { .. }) => tr!("Linear gradient").to_string(),
+        Some(Paint::Radial { .. }) => tr!("Radial gradient").to_string(),
+        Some(Paint::Bitmap { .. }) => tr!("Bitmap fill").to_string(),
+    }
+}
+
+/// Applies a Fill row's edit to `st`: a solid colour or None is written here, and a type, stops
+/// or bitmap is returned for `colour_panel::apply_set`. None (true) keeps the paint, so the Fill
+/// checkbox restores it. A solid picked from None (false) replaces a kept gradient or bitmap with
+/// the colour the swatch held; it does not bring the gradient back.
+fn settle_fill_edit(
+    st: &mut anicraft_engine::ToolStyle,
+    edit: Option<crate::colour_panel::FillEdit>,
+    fills: bool,
+) -> Option<crate::colour_panel::FillEdit> {
+    match edit {
+        Some(crate::colour_panel::FillEdit::Solid(p)) => {
+            st.set_fill_color(Rgba::new(f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0, f32::from(p[3]) / 255.0));
+            st.use_fill = true;
+            None
+        }
+        Some(crate::colour_panel::FillEdit::None(n)) => {
+            if !n {
+                let held = st.fill;
+                st.set_fill_color(held);
+            }
+            st.use_fill = !n || fills;
+            None
+        }
+        other => other,
+    }
+}
+
 fn tool_props(app: &mut App, ui: &mut egui::Ui) {
     if app.tool == Tool::Eraser {
         eraser_props(app, ui);
@@ -3457,22 +3574,7 @@ fn tool_props(app: &mut App, ui: &mut egui::Ui) {
         let bitmaps = crate::colour_panel::bitmaps(app);
         let mut set = None;
         row(ui, tr!("Fill"), |ui| {
-            // The fill swatch: what new shapes, the Paint Bucket and the Brush pour, in the one
-            // colour picker with the fill's type (ADR 0074).
-            let paint = st.fill_paint();
-            let (r, edit) = crate::colour_panel::swatch(ui, (st.use_fill || fills).then_some(&paint), &bitmaps);
-            r.named(tr!("Fill colour")).on_hover_text(tr!("Fill: click for its colour and how clear it is, or a gradient or bitmap fill"));
-            match edit {
-                Some(crate::colour_panel::FillEdit::Solid(p)) => {
-                    st.set_fill_color(Rgba::new(f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0, f32::from(p[3]) / 255.0));
-                    st.use_fill = true;
-                }
-                Some(crate::colour_panel::FillEdit::None(n)) => st.use_fill = !n || fills,
-                other => set = other,
-            }
-            if let Some(what) = fill_kind_label(st.fill_paint.as_ref()) {
-                ui.label(text(Type::Caption, what)).on_hover_text(tr!("Set in the colour picker or picked with the Eyedropper. Choose Solid in the picker to fill with a colour again."));
-            }
+            set = fill_swatch(ui, &mut st, &bitmaps, fills);
             if !fills {
                 crate::theme::checkbox(ui, &mut st.use_fill, "").named(tr!("Fill")).on_hover_text(tr!("Fill on/off"));
             }
@@ -4577,5 +4679,33 @@ mod tests {
         }
         // Above the bar the stage and panels keep their drags.
         assert!(!drags(pos2(w / 2.0, h / 2.0), PointerButton::Primary));
+    }
+
+    /// Gradient, then None, then Solid: the Solid is the colour the swatch held, not the gradient
+    /// the Fill checkbox would restore. None alone keeps the gradient for that checkbox.
+    #[test]
+    fn a_solid_picked_after_no_fill_replaces_the_gradient_it_kept() {
+        let mut s = anicraft_engine::Session::default();
+        s.execute("paint.set_fill", &json!({"type": "linear", "selection": false})).unwrap_or_else(|e| panic!("paint.set_fill: {e}"));
+        let mut st = s.style.clone();
+        assert!(matches!(st.fill_paint(), Paint::Linear { .. }));
+
+        assert!(settle_fill_edit(&mut st, Some(crate::colour_panel::FillEdit::None(true)), false).is_none());
+        assert!(!st.use_fill && matches!(st.fill_paint, Some(Paint::Linear { .. })), "None keeps the gradient for the checkbox");
+
+        assert!(settle_fill_edit(&mut st, Some(crate::colour_panel::FillEdit::None(false)), false).is_none());
+        assert!(st.use_fill, "a solid turns the fill on");
+        assert!(matches!(st.fill_paint(), Paint::Solid(_)) && st.fill_paint.is_none(), "a solid replaces the kept gradient");
+    }
+
+    /// The swatch's value tells No fill apart from a solid and from a gradient.
+    #[test]
+    fn the_fill_swatch_value_tells_no_fill_from_each_paint() {
+        let mut s = anicraft_engine::Session::default();
+        let solid = fill_value(Some(&s.style.fill_paint()));
+        s.execute("paint.set_fill", &json!({"type": "linear", "selection": false})).unwrap_or_else(|e| panic!("paint.set_fill: {e}"));
+        let gradient = fill_value(Some(&s.style.fill_paint()));
+        let none = fill_value(None);
+        assert!(none != solid && solid != gradient && none != gradient);
     }
 }
