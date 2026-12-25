@@ -712,9 +712,7 @@ mod tests {
         assert!(app.tabs.asking() && !app.allow_close);
         assert!(app.doc_settings.is_none());
         assert_ne!(app.tabs.active_id(), owner);
-        crate::tabs::answer(&mut app, crate::tabs::Answer::Cancel);
-        // A file dropped in the frame that brings the draft back is not imported behind the dialog: the pointer's
-        // next move, which places a drop that waited for it, finds none.
+        // A drop waiting for a pointer in the dirty tab must not follow the draft back to its owner.
         #[derive(Debug)]
         struct Dropped(PathBuf);
         impl egui::DroppedFile for Dropped {
@@ -729,6 +727,10 @@ mod tests {
         std::fs::write(&png, anicraft_engine::render::encode_png(2, 2, &[200u8; 16]).unwrap()).unwrap();
         let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0)));
         let dropped_files: Vec<std::sync::Arc<dyn egui::DroppedFile + Send + Sync>> = vec![std::sync::Arc::new(Dropped(png))];
+        ctx.run_ui(egui::RawInput { screen_rect, dropped_files: dropped_files.clone(), ..Default::default() }, |ui| app.frame(ui)).textures_delta.clear();
+        assert!(app.drop.waiting.is_some());
+        crate::tabs::answer(&mut app, crate::tabs::Answer::Cancel);
+        // Neither the queued drop nor a new drop on the restoring frame may import behind the dialog.
         ctx.run_ui(egui::RawInput { screen_rect, dropped_files, ..Default::default() }, |ui| app.frame(ui)).textures_delta.clear();
         assert_eq!(app.tabs.active_id(), owner);
         assert_eq!(app.doc_settings.map(|d| d.width), draft.map(|d| d.width));
