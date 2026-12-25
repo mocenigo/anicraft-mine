@@ -32,10 +32,10 @@ struct Slot {
     shown: (String, bool, bool),
 }
 
-/// What makes the menu bar be built again when it changes: the rows, their shortcuts and which are
-/// check items. Labels, enabled and checked are set in place.
+/// AppKit's predefined items get their translated labels only when the menu is built.
 #[derive(Debug, PartialEq)]
 enum Shape {
+    Language(&'static str),
     Item(String, bool),
     Sub,
     End,
@@ -75,7 +75,7 @@ fn shape_of(rows: &[Row], out: &mut Vec<Shape>) {
 }
 
 fn shape(tree: &[(&str, String, Vec<Row>)]) -> Vec<Shape> {
-    let mut out = Vec::new();
+    let mut out = vec![Shape::Language(crate::i18n::code())];
     for (_, _, rows) in tree {
         out.push(Shape::Sub);
         shape_of(rows, &mut out);
@@ -424,6 +424,17 @@ fn held(app: &App) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_change_rebuilds_the_predefined_items_with_the_same_rows() {
+        let before = crate::i18n::code();
+        crate::i18n::set_language(crate::i18n::AUTO);
+        let automatic = shape(&[]);
+        crate::i18n::set_language(crate::i18n::PSEUDO);
+        let translated = shape(&[]);
+        crate::i18n::set_language(before);
+        assert_ne!(automatic, translated);
+    }
 
     /// Every ⌘ shortcut an action can have is a menu key, so its item shows it.
     #[test]
