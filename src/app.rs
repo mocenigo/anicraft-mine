@@ -5516,6 +5516,8 @@ impl App {
             && crate::tabs::activate_id(self, owner)
         {
             self.doc_settings = Some(draft);
+            // Discard any drop still waiting for the pointer in the tab that Quit had selected.
+            self.drop = Default::default();
             // This frame's input was read before the draft came back, so nothing filtered it: a file dropped in it
             // is not imported behind the dialog.
             ctx.input_mut(|i| {
