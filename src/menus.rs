@@ -876,14 +876,18 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
 // ----- the macOS menu bar --------------------------------------------------------------------
 
 /// What a row of the macOS menu bar does when chosen: what its in-window item does.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Act {
     /// A registry command, as its item runs it (`App::invoke`).
     Cmd(&'static str),
     /// A command with parameters from Open Recent (`recent::open_or_run`).
     Recent(&'static str, serde_json::Value),
+    #[cfg(target_os = "macos")]
     About,
+    #[cfg(target_os = "macos")]
     Settings,
+    #[cfg(target_os = "macos")]
     Quit,
     StartScreen,
     CloseDocument,
@@ -928,6 +932,7 @@ pub(crate) enum Act {
 }
 
 /// A row of the macOS menu bar. `keys` is a chord in registry notation (empty: none).
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Row {
     Item { label: String, keys: String, enabled: bool, checked: Option<bool>, act: Act },
@@ -935,19 +940,23 @@ pub(crate) enum Row {
     Sep,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn row(label: impl Into<String>, keys: &str, checked: Option<bool>, act: Act) -> Row {
     Row::Item { label: label.into(), keys: keys.to_string(), enabled: true, checked, act }
 }
 
 /// A caption of the in-window menus, shown greyed.
+#[cfg(any(target_os = "macos", test))]
 fn note(label: impl Into<String>) -> Row {
     Row::Item { label: label.into(), keys: String::new(), enabled: false, checked: None, act: Act::Palette }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn key(app: &App, id: &str) -> String {
     app.keymap.primary(id).unwrap_or("").to_string()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn cmd_row(app: &App, spec: &CommandSpec) -> Row {
     let enabled = enabled(app, spec.id) && platform::unavailable(spec.id).is_none();
     Row::Item { label: item_label(app, spec), keys: key(app, spec.id), enabled, checked: checked(app, spec.id), act: Act::Cmd(spec.id) }
@@ -957,11 +966,13 @@ fn cmd_row(app: &App, spec: &CommandSpec) -> Row {
 /// with what a native menu cannot hold left out (the onion colours, the recent files' Pin and
 /// Remove: the timeline's onion menu and the start screen have them).
 /// Each menu as `(English key, title, rows)`.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn native_tree(app: &App) -> Vec<(&'static str, String, Vec<Row>)> {
     let cmds = commands();
     TOP_MENUS.into_iter().zip(top_labels()).map(|(top, label)| (top, label, native_rows(app, top, &cmds))).collect()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn recent_rows(app: &App) -> Vec<Row> {
     let list = crate::recent::entries(app);
     if list.is_empty() {
@@ -985,6 +996,7 @@ fn recent_rows(app: &App) -> Vec<Row> {
 }
 
 /// [`registry_items`] as rows.
+#[cfg(any(target_os = "macos", test))]
 fn registry_rows(app: &App, top: &str, cmds: &[CommandSpec], v: &mut Vec<Row>) {
     for spec in cmds.iter().filter(|c| c.menu == top) {
         v.push(cmd_row(app, spec));
@@ -1024,6 +1036,7 @@ fn registry_rows(app: &App, top: &str, cmds: &[CommandSpec], v: &mut Vec<Row>) {
 }
 
 /// [`menu_contents`] as rows, for macOS (the Windows and Linux items left out).
+#[cfg(any(target_os = "macos", test))]
 fn native_rows(app: &App, top: &str, cmds: &[CommandSpec]) -> Vec<Row> {
     let mut v = Vec::new();
     if top == "Commands" {
@@ -1130,6 +1143,7 @@ fn native_rows(app: &App, top: &str, cmds: &[CommandSpec]) -> Vec<Row> {
 }
 
 /// Runs a row of the macOS menu bar, as a click on its in-window item would.
+#[cfg(target_os = "macos")]
 pub(crate) fn run_native(app: &mut App, ctx: &egui::Context, act: &Act) {
     let canvas = app.stage_cache.canvas;
     let ppp = ctx.pixels_per_point();
