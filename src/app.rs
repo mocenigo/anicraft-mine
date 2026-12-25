@@ -5402,7 +5402,6 @@ impl App {
                 continue;
             }
             if matches!(r, platform::SystemRequest::Quit)
-                && platform::OS == platform::Os::Mac
                 && let Some(draft) = self.doc_settings.take()
             {
                 self.suspended_settings = Some((self.tabs.active_id(), draft));

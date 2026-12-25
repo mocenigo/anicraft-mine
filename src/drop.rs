@@ -710,16 +710,14 @@ mod tests {
         push_request(SystemRequest::Quit);
         frame(&mut app);
         assert!(app.tabs.asking() && !app.allow_close);
-        if crate::platform::OS == crate::platform::Os::Mac {
-            assert!(app.doc_settings.is_none());
-            assert_ne!(app.tabs.active_id(), owner);
-            crate::tabs::answer(&mut app, crate::tabs::Answer::Cancel);
-            frame(&mut app);
-            assert_eq!(app.tabs.active_id(), owner);
-            assert_eq!(app.doc_settings.map(|d| d.width), draft.map(|d| d.width));
-            push_request(SystemRequest::Quit);
-            frame(&mut app);
-        }
+        assert!(app.doc_settings.is_none());
+        assert_ne!(app.tabs.active_id(), owner);
+        crate::tabs::answer(&mut app, crate::tabs::Answer::Cancel);
+        frame(&mut app);
+        assert_eq!(app.tabs.active_id(), owner);
+        assert_eq!(app.doc_settings.map(|d| d.width), draft.map(|d| d.width));
+        push_request(SystemRequest::Quit);
+        frame(&mut app);
         assert_eq!(crate::tabs::asked_about(&app), ["walk.anicraft"]);
         crate::tabs::answer(&mut app, crate::tabs::Answer::Discard);
         let out = frame(&mut app);
