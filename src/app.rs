@@ -5516,6 +5516,12 @@ impl App {
             && crate::tabs::activate_id(self, owner)
         {
             self.doc_settings = Some(draft);
+            // This frame's input was read before the draft came back, so nothing filtered it: a file dropped in it
+            // is not imported behind the dialog.
+            ctx.input_mut(|i| {
+                i.raw.dropped_files.clear();
+                i.raw.hovered_files.clear();
+            });
         }
         // Documents the system handed over while running (macOS: Finder, the Dock; ADR 0062).
         for r in platform::take_requests() {

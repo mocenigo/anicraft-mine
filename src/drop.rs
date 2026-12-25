@@ -717,9 +717,29 @@ mod tests {
         assert!(app.doc_settings.is_none());
         assert_ne!(app.tabs.active_id(), owner);
         crate::tabs::answer(&mut app, crate::tabs::Answer::Cancel);
-        frame(&mut app);
+        // A file dropped in the frame that brings the draft back is not imported behind the dialog: the pointer's
+        // next move, which places a drop that waited for it, finds none.
+        #[derive(Debug)]
+        struct Dropped(PathBuf);
+        impl egui::DroppedFile for Dropped {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|e| e.to_string())
+            }
+        }
+        let png = dir.join("dot.png");
+        std::fs::write(&png, anicraft_engine::render::encode_png(2, 2, &[200u8; 16]).unwrap()).unwrap();
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0)));
+        let dropped_files: Vec<std::sync::Arc<dyn egui::DroppedFile + Send + Sync>> = vec![std::sync::Arc::new(Dropped(png))];
+        ctx.run_ui(egui::RawInput { screen_rect, dropped_files, ..Default::default() }, |ui| app.frame(ui)).textures_delta.clear();
         assert_eq!(app.tabs.active_id(), owner);
         assert_eq!(app.doc_settings.map(|d| d.width), draft.map(|d| d.width));
+        let bitmaps = app.s.doc.bitmaps.len();
+        let events = vec![egui::Event::PointerMoved(Pos2::new(800.0, 400.0))];
+        ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.frame(ui)).textures_delta.clear();
+        assert_eq!(app.s.doc.bitmaps.len(), bitmaps, "the dropped file stayed out");
         push_request(SystemRequest::Quit);
         frame(&mut app);
         assert_eq!(crate::tabs::asked_about(&app), ["walk.anicraft"]);
