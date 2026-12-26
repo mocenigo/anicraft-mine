@@ -139,6 +139,8 @@ pub fn plan(files: &[PathBuf], spot: Spot) -> Plan {
 struct Waiting {
     files: Vec<PathBuf>,
     since: f64,
+    #[cfg(not(target_arch = "wasm32"))]
+    owner: u64,
     /// Browser files still being read, by ticket.
     #[cfg(target_arch = "wasm32")]
     ticket: Option<u64>,
@@ -249,7 +251,7 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
                 let spot = spot_at(app, ctx.input(|i| i.pointer.latest_pos()));
                 run(app, &files, spot);
             } else {
-                app.drop.waiting = Some(Waiting { files, since: now });
+                app.drop.waiting = Some(Waiting { files, since: now, owner: app.tabs.active_id() });
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
@@ -266,6 +268,10 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_waiting(app: &mut App, ctx: &egui::Context, moved: bool, now: f64) {
     let Some(w) = &app.drop.waiting else { return };
+    // Quit can show another tab, then restore its owner's Document Settings on Cancel.
+    if w.owner != app.tabs.active_id() || app.doc_settings.is_some() || app.tabs.quitting() || app.array_quit_pending {
+        return;
+    }
     let timed_out = now - w.since > WAIT_FOR_POINTER;
     if !moved && !timed_out {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -661,6 +667,66 @@ mod tests {
         assert!(crate::tabs::infos(&app).iter().any(|t| t.dirty), "the unsaved work is still open");
     }
 
+    #[derive(Debug)]
+    struct Dropped(PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    fn quit_with_a_pending_drop(switches_tabs: bool) {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::new(anicraft_engine::doc::sample::demo()), Some(PathBuf::from("unused.png")));
+        app.run("layer.new", json!({}));
+        let dirty = app.tabs.active_id();
+        let before = app.s.doc.bitmaps.len();
+        if switches_tabs {
+            app.request("file.new", json!({"width": 640, "height": 480}));
+            assert_ne!(app.tabs.active_id(), dirty);
+        }
+        let owner = app.tabs.active_id();
+        let bitmaps = app.s.doc.bitmaps.len();
+        crate::doc_settings::open(&mut app);
+        let png = std::env::temp_dir().join(format!("anicraft-quit-drop-{}-{switches_tabs}.png", std::process::id()));
+        std::fs::write(&png, anicraft_engine::render::encode_png(2, 2, &[200u8; 16]).unwrap()).unwrap();
+        let frame = |app: &mut App, dropped_files, events| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0)));
+            ctx.run_ui(egui::RawInput { screen_rect, dropped_files, events, ..Default::default() }, |ui| app.frame(ui)).textures_delta.clear();
+        };
+        let moved = || vec![egui::Event::PointerMoved(Pos2::new(800.0, 400.0))];
+        crate::platform::push_request(crate::platform::SystemRequest::Quit);
+        frame(&mut app, vec![std::sync::Arc::new(Dropped(png.clone()))], vec![]);
+        assert!(app.tabs.asking() && app.drop.waiting.is_some());
+        assert_eq!(app.tabs.active_id(), dirty);
+        if switches_tabs {
+            frame(&mut app, vec![], moved());
+            assert_eq!(app.s.doc.bitmaps.len(), before, "the drop did not follow Quit to another tab");
+        }
+        crate::tabs::answer(&mut app, crate::tabs::Answer::Cancel);
+        frame(&mut app, vec![], moved());
+        assert_eq!(app.tabs.active_id(), owner);
+        assert!(app.doc_settings.is_some());
+        assert_eq!(app.s.doc.bitmaps.len(), bitmaps, "the draft is still open");
+        app.doc_settings = None;
+        frame(&mut app, vec![], moved());
+        assert_eq!(app.s.doc.bitmaps.len(), bitmaps + 1, "the accepted drop reached its document");
+        let _ = std::fs::remove_file(png);
+    }
+
+    #[test]
+    fn a_pending_drop_stays_with_the_settings_owner_when_quit_switches_tabs() {
+        quit_with_a_pending_drop(true);
+    }
+
+    #[test]
+    fn cancelling_quit_on_the_same_tab_keeps_a_pending_drop() {
+        quit_with_a_pending_drop(false);
+    }
+
     /// Documents the system hands the running app (macOS Finder, the Dock; ADR 0062) arrive as
     /// requests, are read at the start of a frame, and open through the unsaved-changes guard.
     #[test]
@@ -713,16 +779,6 @@ mod tests {
         assert!(app.doc_settings.is_none());
         assert_ne!(app.tabs.active_id(), owner);
         // A drop waiting for a pointer in the dirty tab must not follow the draft back to its owner.
-        #[derive(Debug)]
-        struct Dropped(PathBuf);
-        impl egui::DroppedFile for Dropped {
-            fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-            fn bytes(&self) -> Result<Vec<u8>, String> {
-                std::fs::read(&self.0).map_err(|e| e.to_string())
-            }
-        }
         let png = dir.join("dot.png");
         std::fs::write(&png, anicraft_engine::render::encode_png(2, 2, &[200u8; 16]).unwrap()).unwrap();
         let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0)));
